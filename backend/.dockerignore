@@ -1,0 +1,29 @@
+# Virtual environment (host-only)
+venv/
+.venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Test artifacts
+.coverage
+htmlcov/
+
+# Local environment
+.env
+.env.*
+
+# Editor noise
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS noise
+.DS_Store
+Thumbs.db

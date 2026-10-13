@@ -1,0 +1,125 @@
+# AI Transcription & Document Editor — development stack
+#
+# Usage:
+#   docker compose up --build          start everything
+#   docker compose up -d               start in background
+#   docker compose logs -f backend     follow backend logs
+#   docker compose down                stop and remove containers
+#   docker compose down -v             ALSO delete named volumes (wipes DB)
+#
+# This file is for local development. Production settings (build
+# optimization, non-reload servers, TLS termination, secret management)
+# are handled in Phase 11.
+
+services:
+  db:
+    image: mysql:8.4
+    container_name: atde_db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mysqladmin",
+          "ping",
+          "-h",
+          "localhost",
+          "-u",
+          "root",
+          "-p${MYSQL_ROOT_PASSWORD}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      - atde_net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: atde_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Override anything that differs between host and container.
+      # DB hostname is the compose service name, not `localhost`.
+      DATABASE_URL: ${DATABASE_URL}
+    ports:
+      - "8000:8000"
+    volumes:
+      # Live code reload for local development.
+      - ./backend/app:/app/app
+      # Persisted uploads and exports — used from Phase 4 onward.
+      - uploads_data:/app/uploads
+      - exports_data:/app/exports
+    depends_on:
+      db:
+        condition: service_healthy
+      command: [
+        "npm",
+        "run",
+        "dev",
+        "--",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "5173",
+      ]
+    networks:
+      - atde_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: builder
+    container_name: atde_frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL}
+    ports:
+      - "5173:5173"
+    volumes:
+      # Bind-mount source for hot module reload.
+      - ./frontend:/app
+      # Anonymous volume keeps the container's node_modules intact;
+      # the host's node_modules (built for host Node) would otherwise
+      # shadow it and break imports.
+      - /app/node_modules
+    working_dir: /app
+    command:
+      [
+        "npm",
+        "run",
+        "dev",
+        "--",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "5173",
+      ]
+    depends_on:
+      - backend
+    networks:
+      - atde_net
+
+volumes:
+  mysql_data:
+  uploads_data:
+  exports_data:
+
+networks:
+  atde_net:
+    driver: bridge

@@ -149,3 +149,33 @@ Undecided. Phase 12 will evaluate hosting targets. The application is
 designed for a single VM with persistent disk storage. Serverless
 platforms are not targeted because Whisper and pyannote exceed typical
 free-tier memory and CPU-time limits.
+## Deployment Topology (Development)
+
+Docker Compose services, all running inside WSL2:
+
+| Service | Image | Port | Purpose |
+|---|---|---|---|
+| `db` | `mysql:8.4` | 3306 (host) | Persistent data store |
+| `backend` | built from `backend/Dockerfile` | 8000 (host) | FastAPI app, live reload |
+| `frontend` | built from `frontend/Dockerfile`, `target: builder` | 5173 (host) | Vite dev server, HMR |
+
+Named volumes: `mysql_data`, `uploads_data`, `exports_data`.
+A `worker` service (Phase 4) will reuse the backend image with a
+different entrypoint. A `hf_cache` volume will be added in Phase 6
+for pyannote model weights.
+
+**Browser reaching backend:** the browser runs on Windows; the
+backend runs in WSL2 and is exposed on `localhost:8000`. WSL2
+forwards `localhost` by default. The frontend therefore uses
+`VITE_API_BASE_URL=http://localhost:8000`, **not** the Docker
+service name `backend` — the browser cannot resolve Docker-internal
+hostnames.
+
+**Backend reaching DB:** the backend container uses the compose
+service name `db` as hostname, via `DATABASE_URL` in `.env`. The
+`depends_on: condition: service_healthy` guard ensures the backend
+starts only after MySQL accepts connections.
+
+**Hot reload:** backend code is bind-mounted (`./backend/app:/app/app`),
+frontend source is bind-mounted (`./frontend:/app`) with an anonymous
+volume protecting container-side `node_modules`.

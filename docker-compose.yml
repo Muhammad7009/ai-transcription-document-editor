@@ -62,6 +62,8 @@ services:
       # Live code reload for local development.
       - ./backend/app:/app/app
       # Persisted uploads and exports — used from Phase 4 onward.
+      - ./backend/alembic:/app/alembic
+      - ./backend/alembic.ini:/app/alembic.ini:ro
       - uploads_data:/app/uploads
       - exports_data:/app/exports
     depends_on:

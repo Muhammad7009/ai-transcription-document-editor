@@ -1,0 +1,17 @@
+Alembic migration scripts.
+
+Generate a new revision after changing models:
+    cd backend
+    source venv/bin/activate
+    alembic revision --autogenerate -m "describe the change"
+
+Apply migrations:
+    alembic upgrade head
+
+Roll back one revision:
+    alembic downgrade -1
+
+See https://alembic.sqlalchemy.org/ for details.
+
+Note: the database URL is read from app.core.config.Settings, which
+loads `.env`. Do not put credentials in alembic.ini.

@@ -67,15 +67,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      command: [
-        "npm",
-        "run",
-        "dev",
-        "--",
+    command:
+      [
+        "uvicorn",
+        "app.main:app",
         "--host",
         "0.0.0.0",
         "--port",
-        "5173",
+        "8000",
+        "--reload",
       ]
     networks:
       - atde_net
@@ -99,17 +99,8 @@ services:
       # shadow it and break imports.
       - /app/node_modules
     working_dir: /app
-    command:
-      [
-        "npm",
-        "run",
-        "dev",
-        "--",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        "5173",
-      ]
+    command: ["npm", "run", "dev"]
+
     depends_on:
       - backend
     networks:

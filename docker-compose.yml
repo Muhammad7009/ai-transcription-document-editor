@@ -59,11 +59,10 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      # Live code reload for local development.
       - ./backend/app:/app/app
-      # Persisted uploads and exports — used from Phase 4 onward.
       - ./backend/alembic:/app/alembic
       - ./backend/alembic.ini:/app/alembic.ini:ro
+      - ./backend/tests:/app/tests
       - uploads_data:/app/uploads
       - exports_data:/app/exports
     depends_on:

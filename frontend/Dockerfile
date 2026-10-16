@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+
 
 # ---------- Stage 1: build ----------
 FROM node:22-alpine AS builder

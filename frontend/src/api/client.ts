@@ -1,30 +1,126 @@
 /**
- * Minimal fetch wrapper.
+ * Minimal fetch wrapper with:
+ *  - credentials: "include" (needed for the httpOnly refresh cookie)
+ *  - automatic access-token injection via an in-memory getter
+ *  - a 401-retry path that attempts /auth/refresh once
  *
- * Reads the backend base URL from Vite's environment variables.
- * The URL must be reachable from the *browser*, not from inside
- * Docker. In development that means http://localhost:8000, not
- * http://backend:8000.
+ * The access token lives in the auth store (Zustand), not here.
+ * This module is transport-only.
  */
 
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
-export interface HealthResponse {
-  status: string;
-  database: "ok" | "unavailable";
-  app: string;
-  env: string;
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
 }
 
-export async function getHealth(): Promise<HealthResponse> {
-  const response = await fetch(`${API_BASE_URL}/health`, {
-    headers: { Accept: "application/json" },
-  });
+type TokenGetter = () => string | null;
+type RefreshFn = () => Promise<boolean>;
 
-  if (!response.ok) {
-    throw new Error(`Health request failed: ${response.status}`);
+let getAccessToken: TokenGetter = () => null;
+let tryRefresh: RefreshFn = async () => false;
+
+/**
+ * Wire the transport layer to the auth store. Called once at app boot.
+ * This inverts the dependency: client.ts doesn't import the store.
+ */
+export function configureAuth(get: TokenGetter, refresh: RefreshFn): void {
+  getAccessToken = get;
+  tryRefresh = refresh;
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Set true to skip the automatic refresh-retry loop. */
+  skipAuthRetry?: boolean;
+  /** Internal: how many refresh attempts have been made for this request. */
+  _refreshAttempts?: number;
+}
+
+const MAX_REFRESH_ATTEMPTS = 1;
+
+async function request<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const { method = "GET", body, headers = {}, skipAuthRetry = false } = options;
+
+  const finalHeaders: Record<string, string> = {
+    Accept: "application/json",
+    ...headers,
+  };
+
+  const token = getAccessToken();
+  if (token && !finalHeaders.Authorization) {
+    finalHeaders.Authorization = `Bearer ${token}`;
   }
 
-  return (await response.json()) as HealthResponse;
+  const init: RequestInit = {
+    method,
+    headers: finalHeaders,
+    credentials: "include",
+  };
+
+  if (body !== undefined) {
+    finalHeaders["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, init);
+
+   // Automatic refresh + retry on 401 — but only once.
+  if (response.status === 401 && !skipAuthRetry) {
+    const attempts = options._refreshAttempts ?? 0;
+    if (attempts >= MAX_REFRESH_ATTEMPTS) {
+      throw new ApiError(401, "Unauthorized after refresh attempt");
+    }
+    const refreshed = await tryRefresh();
+    if (refreshed) {
+      return request<T>(path, {
+        ...options,
+        _refreshAttempts: attempts + 1,
+      });
+    }
+  }
+
+  if (!response.ok) {
+    let detail = `Request failed: ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      if (typeof errorBody.detail === "string") {
+        detail = errorBody.detail;
+      }
+    } catch {
+      // Response body wasn't JSON; keep default message.
+    }
+    throw new ApiError(response.status, detail);
+  }
+
+  // 204 No Content has no body.
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}
+
+export function get<T>(path: string, options?: RequestOptions): Promise<T> {
+  return request<T>(path, { ...options, method: "GET" });
+}
+
+export function post<T>(
+  path: string,
+  body?: unknown,
+  options?: RequestOptions,
+): Promise<T> {
+  return request<T>(path, { ...options, method: "POST", body });
 }

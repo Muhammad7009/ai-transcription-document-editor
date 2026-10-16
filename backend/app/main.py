@@ -3,18 +3,12 @@ FastAPI application entry point.
 
 Run in development:
     uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-
-Run in production (Batch 2D will configure this inside Docker):
-    uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
-
-The app is deliberately minimal in Phase 2. Routers are added per
-feature; CORS is configured but open to the dev frontend origin only.
 """
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import health
+from app.api import auth, health
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -35,6 +29,7 @@ app.add_middleware(
 )
 
 app.include_router(health.router, tags=["health"])
+app.include_router(auth.router)
 
 
 @app.get("/", tags=["root"])

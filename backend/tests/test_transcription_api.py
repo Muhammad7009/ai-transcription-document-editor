@@ -1,0 +1,114 @@
+"""
+Endpoint tests for POST /transcriptions/upload.
+"""
+
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+pytestmark = pytest.mark.usefixtures("clean_db")
+
+
+@pytest.fixture
+def client() -> TestClient:
+    return TestClient(app)
+
+
+@pytest.fixture
+def authed_client(client: TestClient) -> TestClient:
+    """Register a fresh user and attach an Authorization header."""
+    reg = client.post(
+        "/auth/register",
+        json={"email": "upload@example.com", "password": "password1234"},
+    )
+    assert reg.status_code == 201, reg.text
+    token = reg.json()["access_token"]
+    client.headers["Authorization"] = f"Bearer {token}"
+    return client
+
+
+@pytest.fixture
+def wav_file(tmp_path: Path) -> Path:
+    out = tmp_path / "test.wav"
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi",
+            "-i", "sine=frequency=440:duration=1",
+            "-ar", "16000",
+            "-ac", "1",
+            "-c:a", "pcm_s16le",
+            str(out),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return out
+
+
+# ----------------------------------------------------------------------
+# Auth
+# ----------------------------------------------------------------------
+
+def test_upload_requires_auth(client: TestClient, wav_file: Path) -> None:
+    response = client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert response.status_code == 401
+
+
+# ----------------------------------------------------------------------
+# Success
+# ----------------------------------------------------------------------
+
+def test_upload_valid_wav(authed_client: TestClient, wav_file: Path) -> None:
+    response = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["source_type"] == "upload"
+    assert body["original_filename"] == "test.wav"
+    assert body["duration_seconds"] is not None
+    assert 0.9 <= body["duration_seconds"] <= 1.1
+
+
+# ----------------------------------------------------------------------
+# Validation
+# ----------------------------------------------------------------------
+
+def test_upload_rejects_non_audio(authed_client: TestClient) -> None:
+    response = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("fake.wav", b"not audio at all", "audio/wav")},
+    )
+    assert response.status_code == 415
+
+
+def test_upload_rejects_empty(authed_client: TestClient) -> None:
+    response = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("empty.wav", b"", "audio/wav")},
+    )
+    assert response.status_code == 400
+
+
+def test_upload_creates_job(authed_client: TestClient, wav_file: Path) -> None:
+    response = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert response.status_code == 201
+    job_id = response.json()["id"]
+
+    # id must be a valid UUID string
+    uuid.UUID(job_id)

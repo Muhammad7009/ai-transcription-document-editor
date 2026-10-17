@@ -1,0 +1,156 @@
+"""
+Upload endpoint for audio files.
+
+Flow:
+  1. Authenticate the caller.
+  2. Save the upload to a temp file, enforcing the size limit while
+     streaming (do not buffer the entire file in memory).
+  3. Probe the temp file with ffprobe.
+  4. Normalize to 16 kHz mono WAV under UPLOAD_DIR/{user_id}/{job_id}.wav.
+  5. Insert a TranscriptionJob with status='queued'.
+  6. Return the job summary.
+
+This handler is intentionally synchronous (def, not async def).
+ffprobe and ffmpeg are blocking subprocess calls; FastAPI runs sync
+handlers in a threadpool, which is correct here.
+"""
+
+import shutil
+import tempfile
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.models import JobStatus, SourceType, TranscriptionJob, User
+from app.schemas.transcription import TranscriptionJobResponse
+from app.services.audio_service import (
+    AudioDurationError,
+    AudioNormalizationError,
+    AudioProbeError,
+    normalize_to_wav,
+    probe,
+)
+
+router = APIRouter(prefix="/transcriptions", tags=["transcriptions"])
+
+CHUNK_SIZE = 1024 * 1024  # 1 MiB
+
+
+@router.post(
+    "/upload",
+    response_model=TranscriptionJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def upload_audio(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TranscriptionJobResponse:
+    settings = get_settings()
+    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+
+    if not file.filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing filename",
+        )
+
+    # Step 1: save to temp file while enforcing size limit.
+    tmp = tempfile.NamedTemporaryFile(
+        suffix=_safe_suffix(file.filename),
+        delete=False,
+        dir="/tmp",
+    )
+    tmp_path = Path(tmp.name)
+    total = 0
+
+    try:
+        try:
+            while True:
+                chunk = file.file.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"File exceeds {settings.max_upload_size_mb} MB",
+                    )
+                tmp.write(chunk)
+        finally:
+            tmp.close()
+
+        if total == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Empty file",
+            )
+
+        # Step 2: probe.
+        try:
+            info = probe(tmp_path)
+        except AudioDurationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except AudioProbeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=f"Unrecognized audio: {exc}",
+            ) from exc
+
+        # Step 3: normalize.
+        job_id = uuid.uuid4()
+        user_dir = Path(settings.upload_dir) / str(current_user.id)
+        user_dir.mkdir(parents=True, exist_ok=True)
+        final_path = user_dir / f"{job_id}.wav"
+
+        try:
+            normalize_to_wav(tmp_path, final_path)
+        except AudioNormalizationError as exc:
+            # Clean up partial output if any.
+            final_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Audio normalization failed",
+            ) from exc
+
+        # Step 4: create job row.
+        relative_path = str(final_path.relative_to(settings.upload_dir))
+        job = TranscriptionJob(
+            id=job_id,
+            user_id=current_user.id,
+            status=JobStatus.QUEUED,
+            source_type=SourceType.UPLOAD,
+            audio_path=relative_path,
+            original_filename=file.filename[:255],
+            duration_seconds=info.duration_seconds,
+        )
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+
+        return job
+
+    finally:
+        # Always remove the temp file, whether success or failure.
+        tmp_path.unlink(missing_ok=True)
+
+
+def _safe_suffix(filename: str) -> str:
+    """Return an extension-like suffix from the filename, or empty.
+
+    This is only used to name the temp file. It is NOT used to decide
+    whether the file is valid — ffprobe does that.
+    """
+    name = Path(filename).name
+    suffix = Path(name).suffix
+    if 2 <= len(suffix) <= 10 and suffix.isascii():
+        return suffix.lower()
+    return ""

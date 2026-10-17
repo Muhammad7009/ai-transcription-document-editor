@@ -53,8 +53,6 @@ services:
     env_file:
       - .env
     environment:
-      # Override anything that differs between host and container.
-      # DB hostname is the compose service name, not `localhost`.
       DATABASE_URL: ${DATABASE_URL}
     ports:
       - "8000:8000"
@@ -81,6 +79,29 @@ services:
     networks:
       - atde_net
 
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: atde_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      LOG_LEVEL: INFO
+      WORKER_POLL_INTERVAL: "2.0"
+    volumes:
+      - ./backend/app:/app/app
+      - uploads_data:/app/uploads
+      - exports_data:/app/exports
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "app.worker"]
+    networks:
+      - atde_net
+
   frontend:
     build:
       context: ./frontend
@@ -93,15 +114,10 @@ services:
     ports:
       - "5173:5173"
     volumes:
-      # Bind-mount source for hot module reload.
       - ./frontend:/app
-      # Anonymous volume keeps the container's node_modules intact;
-      # the host's node_modules (built for host Node) would otherwise
-      # shadow it and break imports.
       - /app/node_modules
     working_dir: /app
     command: ["npm", "run", "dev"]
-
     depends_on:
       - backend
     networks:

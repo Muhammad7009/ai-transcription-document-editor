@@ -48,3 +48,4 @@ def test_transcribe_missing_file_raises(tmp_path: Path) -> None:
 def test_model_name_is_defined() -> None:
     assert isinstance(TRANSCRIPTION_MODEL_NAME, str)
     assert TRANSCRIPTION_MODEL_NAME != ""
+    

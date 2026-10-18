@@ -1,34 +1,41 @@
-
-
 FROM python:3.12-slim-bookworm
 
 # System dependencies.
-# - ffmpeg: audio decoding/encoding, required by Whisper (Phase 4).
-# - curl: used by Docker healthcheck in Batch 2D.
-# - build-essential: needed only if a wheel isn't available for some
-#   dependency. Remove if all deps install from wheels cleanly.
+# - ffmpeg: audio decoding/encoding, required by Whisper.
+# - curl: used by Docker healthcheck.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg \
         curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Prefer IPv4 over IPv6 for all name resolution inside the container.
+# Some WSL2 hosts have broken IPv6 routing; without this, Python's
+# requests stack can hang trying IPv6 first before falling back.
+RUN echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
+
 WORKDIR /app
 
-# Install Python deps first, so Docker caches this layer when only
-# application code changes.
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir \
+        --retries 10 \
+        --timeout 120 \
+        -r requirements.txt
 
-# Copy application code.
 COPY app ./app
 COPY pytest.ini .
 
-# Runtime user: never run as root in a container.
+# Non-root user. Also pre-create the HF cache directory so the
+# hf_cache volume mount has a writable home.
 RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p /app/hf_cache \
     && chown -R appuser:appuser /app
 USER appuser
+
+# Ensure the HF toolchain writes into the app-owned directory, and
+# that Python networking prefers IPv4 (belt-and-suspenders with gai.conf).
+ENV HF_HOME=/app/hf_cache
 
 EXPOSE 8000
 

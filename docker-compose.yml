@@ -1,15 +1,4 @@
 # AI Transcription & Document Editor — development stack
-#
-# Usage:
-#   docker compose up --build          start everything
-#   docker compose up -d               start in background
-#   docker compose logs -f backend     follow backend logs
-#   docker compose down                stop and remove containers
-#   docker compose down -v             ALSO delete named volumes (wipes DB)
-#
-# This file is for local development. Production settings (build
-# optimization, non-reload servers, TLS termination, secret management)
-# are handled in Phase 11.
 
 services:
   db:
@@ -63,6 +52,7 @@ services:
       - ./backend/tests:/app/tests
       - uploads_data:/app/uploads
       - exports_data:/app/exports
+      - hf_cache:/app/hf_cache
     depends_on:
       db:
         condition: service_healthy
@@ -93,8 +83,10 @@ services:
       WORKER_POLL_INTERVAL: "2.0"
     volumes:
       - ./backend/app:/app/app
+      - ./backend/tests:/app/tests
       - uploads_data:/app/uploads
       - exports_data:/app/exports
+      - hf_cache:/app/hf_cache
     depends_on:
       db:
         condition: service_healthy
@@ -127,6 +119,7 @@ volumes:
   mysql_data:
   uploads_data:
   exports_data:
+  hf_cache:
 
 networks:
   atde_net:

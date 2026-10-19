@@ -154,3 +154,22 @@ def _safe_suffix(filename: str) -> str:
     if 2 <= len(suffix) <= 10 and suffix.isascii():
         return suffix.lower()
     return ""
+@router.get(
+    "/{job_id}",
+    response_model=TranscriptionJobResponse,
+)
+def get_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TranscriptionJobResponse:
+    """Return the status of a transcription job owned by the caller."""
+    job = db.get(TranscriptionJob, job_id)
+    if job is None or job.user_id != current_user.id:
+        # Do not distinguish "not found" from "not yours" — leaks
+        # information about other users' job existence.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found",
+        )
+    return job

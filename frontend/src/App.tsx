@@ -1,36 +1,76 @@
 import { useEffect } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 
 import ProtectedRoute from "./components/ProtectedRoute";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
+import Upload from "./pages/Upload";
 import { useAuthStore } from "./store/auth";
 
 export default function App() {
   const restore = useAuthStore((s) => s.restore);
   const status = useAuthStore((s) => s.status);
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
+  const navigate = useNavigate();
 
-  // On first mount, try to restore a session from the refresh cookie.
   useEffect(() => {
     if (status === "idle") {
       void restore();
     }
   }, [status, restore]);
 
+  async function onLogout() {
+    await logout();
+    navigate("/login", { replace: true });
+  }
+
+  const showNav = status === "authenticated";
+
   return (
-    <Routes>
-      <Route
-        path="/"
-        element={
-          <ProtectedRoute>
-            <Home />
-          </ProtectedRoute>
-        }
-      />
-      <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Register />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <>
+      {showNav && (
+        <nav
+          style={{
+            display: "flex",
+            gap: "1rem",
+            alignItems: "center",
+            borderBottom: "1px solid var(--color-border)",
+            paddingBottom: "0.75rem",
+            marginBottom: "1.5rem",
+            fontSize: "0.95rem",
+          }}
+        >
+          <Link to="/">Home</Link>
+          <Link to="/upload">Upload</Link>
+          <span style={{ flex: 1 }} />
+          <span style={{ color: "var(--color-muted)" }}>{user?.email}</span>
+          <button onClick={onLogout}>Sign out</button>
+        </nav>
+      )}
+
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <ProtectedRoute>
+              <Home />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/upload"
+          element={
+            <ProtectedRoute>
+              <Upload />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </>
   );
 }

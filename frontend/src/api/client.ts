@@ -124,3 +124,67 @@ export function post<T>(
 ): Promise<T> {
   return request<T>(path, { ...options, method: "POST", body });
 }
+/**
+ * Upload a FormData payload with progress reporting.
+ *
+ * Uses XMLHttpRequest because it reliably exposes upload progress
+ * across browsers; fetch's upload streaming is still inconsistent.
+ *
+ * Returns the parsed JSON response.
+ */
+export function postFormData<T>(
+  path: string,
+  formData: FormData,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE_URL}${path}`, true);
+    xhr.withCredentials = true;
+
+    const token = getAccessToken();
+    if (token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    }
+    xhr.setRequestHeader("Accept", "application/json");
+
+    if (onProgress && xhr.upload) {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          onProgress(event.loaded, event.total);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as T);
+        } catch (err) {
+          reject(new ApiError(xhr.status, "Invalid JSON response"));
+        }
+      } else {
+        let detail = `Upload failed: ${xhr.status}`;
+        try {
+          const body = JSON.parse(xhr.responseText);
+          if (typeof body.detail === "string") {
+            detail = body.detail;
+          }
+        } catch {
+          // keep default
+        }
+        reject(new ApiError(xhr.status, detail));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new ApiError(0, "Network error during upload"));
+    };
+
+    xhr.onabort = () => {
+      reject(new ApiError(0, "Upload aborted"));
+    };
+
+    xhr.send(formData);
+  });
+}

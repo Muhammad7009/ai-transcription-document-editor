@@ -112,3 +112,57 @@ def test_upload_creates_job(authed_client: TestClient, wav_file: Path) -> None:
 
     # id must be a valid UUID string
     uuid.UUID(job_id)
+def test_get_job_requires_auth(client: TestClient, wav_file: Path) -> None:
+    """GET /transcriptions/{id} requires authentication."""
+    response = client.get("/transcriptions/00000000-0000-0000-0000-000000000000")
+    assert response.status_code == 401
+
+
+def test_get_job_returns_own_job(
+    authed_client: TestClient, wav_file: Path
+) -> None:
+    """GET /transcriptions/{id} returns the job if it belongs to the caller."""
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = upload.json()["id"]
+
+    response = authed_client.get(f"/transcriptions/{job_id}")
+    assert response.status_code == 200
+    assert response.json()["id"] == job_id
+
+
+def test_get_job_404_for_other_users_job(
+    authed_client: TestClient, wav_file: Path, client: TestClient
+) -> None:
+    """GET /transcriptions/{id} returns 404 (not 403) for foreign jobs.
+
+    This prevents probing for job existence.
+    """
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = upload.json()["id"]
+
+    # Register a different user
+    other_reg = client.post(
+        "/auth/register",
+        json={"email": "other@example.com", "password": "password1234"},
+    )
+    other_token = other_reg.json()["access_token"]
+
+    response = client.get(
+        f"/transcriptions/{job_id}",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert response.status_code == 404
+
+
+def test_get_job_404_for_nonexistent(authed_client: TestClient) -> None:
+    """GET /transcriptions/{id} returns 404 for random UUIDs."""
+    response = authed_client.get(
+        "/transcriptions/12345678-1234-1234-1234-123456789012"
+    )
+    assert response.status_code == 404

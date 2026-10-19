@@ -90,7 +90,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        
     command: ["python", "-m", "app.worker"]
+    healthcheck:
+      disable: true
     networks:
       - atde_net
 

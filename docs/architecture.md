@@ -138,6 +138,54 @@ Upload → validate size → save to temp → ffprobe → reject or accept
 - The API must stay responsive regardless of audio length.
 - This is not optional once real uploads exist.
 
+## Frontend Flow
+
+The user-facing application is a React SPA with the following routes:
+
+| Route | Page | Purpose |
+|---|---|---|
+| `/` | Home | Welcome + account info (protected) |
+| `/login` | Login | Sign in |
+| `/register` | Register | Create account |
+| `/upload` | Upload | Drag-and-drop audio upload + progress + job polling |
+| `/history` | History | List of past transcription jobs (protected) |
+| `/transcripts/:id` | Transcript | Segment view for a completed job (protected) |
+
+**Auth:**
+- Access token in memory (Zustand store); refresh token in httpOnly
+  cookie.
+- On app boot, `/auth/refresh` restores the session if the cookie is
+  still valid.
+- Protected routes redirect to `/login` if no session.
+
+**Upload flow:**
+- `<Upload>` uses `XMLHttpRequest` (via `postFormData` in
+  `api/client.ts`) to expose real byte-level upload progress.
+- After upload returns a job ID, the page polls `/transcriptions/{id}`
+  every 2 seconds until the job is `completed` or `failed`.
+- On completion, a "View transcript" link routes to
+  `/transcripts/{id}`.
+
+**Transcript view:**
+- Fetches job metadata first (to check status), then
+  `/transcriptions/{id}/transcript` for the segments.
+- Handles four states: loading, not-ready (job still processing or
+  failed), error, ready (displays segments with `MM:SS` timestamps).
+- Empty-state message when Whisper produced zero segments (silence,
+  music, or noise in the audio).
+
+**History:**
+- Table view of `/transcriptions` (list endpoint), newest first.
+- Shows file name, status badge, language, date, and a "View" link
+  for completed jobs.
+- Empty-state message with a link to `/upload` for new users.
+
+**Not implemented in Phase 4:**
+- Delete/rename from history (Phase 9)
+- Pagination (Phase 9)
+- Search/filter (Phase 9)
+- Real-time transcript updates during processing (Phase 5)
+- Recording from the microphone (Phase 5)
 ## Deployment Topology (Development)
 
 Docker Compose services, all running inside WSL2:

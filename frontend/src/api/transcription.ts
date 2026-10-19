@@ -35,3 +35,27 @@ export function uploadAudio(
 export function getJob(jobId: string): Promise<TranscriptionJob> {
   return get<TranscriptionJob>(`/transcriptions/${jobId}`);
 }
+export interface TranscriptSegment {
+  segment_index: number;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  speaker_label: string | null;
+  confidence: number | null;
+}
+
+export interface TranscriptResponse {
+  transcript_id: string;
+  job_id: string;
+  language: string;
+  full_text: string;
+  segments: TranscriptSegment[];
+}
+
+export function listJobs(): Promise<TranscriptionJob[]> {
+  return get<TranscriptionJob[]>("/transcriptions");
+}
+
+export function getTranscript(jobId: string): Promise<TranscriptResponse> {
+  return get<TranscriptResponse>(`/transcriptions/${jobId}/transcript`);
+}

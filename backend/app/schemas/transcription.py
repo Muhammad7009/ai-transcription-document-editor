@@ -30,3 +30,24 @@ class TranscriptionJobDetail(TranscriptionJobResponse):
 
     has_transcript: bool = False
     segment_count: int = 0
+class TranscriptSegmentPublic(BaseModel):
+    """One segment as exposed to the client."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    segment_index: int
+    start_ms: int
+    end_ms: int
+    text: str
+    speaker_label: str | None
+    confidence: float | None
+
+
+class TranscriptResponse(BaseModel):
+    """Transcript + segments for a completed job."""
+
+    transcript_id: uuid.UUID
+    job_id: uuid.UUID
+    language: str
+    full_text: str
+    segments: list[TranscriptSegmentPublic]

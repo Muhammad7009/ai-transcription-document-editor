@@ -27,7 +27,10 @@ from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.models import JobStatus, SourceType, TranscriptionJob, User
-from app.schemas.transcription import TranscriptionJobResponse
+from app.schemas.transcription import (
+    TranscriptResponse,
+    TranscriptionJobResponse,
+)
 from app.services.audio_service import (
     AudioDurationError,
     AudioNormalizationError,
@@ -173,3 +176,62 @@ def get_job(
             detail="Job not found",
         )
     return job
+@router.get("", response_model=list[TranscriptionJobResponse])
+def list_jobs(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[TranscriptionJob]:
+    """Return the caller's transcription jobs, newest first."""
+    from sqlalchemy import select
+
+    stmt = (
+        select(TranscriptionJob)
+        .where(TranscriptionJob.user_id == current_user.id)
+        .order_by(TranscriptionJob.created_at.desc())
+    )
+    return list(db.execute(stmt).scalars().all())
+
+
+@router.get(
+    "/{job_id}/transcript",
+    response_model=TranscriptResponse,
+)
+def get_transcript(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TranscriptResponse:
+    """Return the transcript + segments for a completed job.
+
+    Returns 404 if the job doesn't exist, doesn't belong to the
+    caller, or has no transcript yet (still queued/transcribing or
+    failed).
+    """
+    from sqlalchemy import select
+
+    from app.models import Transcript
+
+    job = db.get(TranscriptionJob, job_id)
+    if job is None or job.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found",
+        )
+
+    transcript = db.execute(
+        select(Transcript).where(Transcript.job_id == job.id)
+    ).scalar_one_or_none()
+
+    if transcript is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transcript not available yet",
+        )
+
+    return TranscriptResponse(
+        transcript_id=transcript.id,
+        job_id=job.id,
+        language=transcript.language,
+        full_text=transcript.full_text,
+        segments=transcript.segments,  # sorted by segment_index via ORM order_by
+    )

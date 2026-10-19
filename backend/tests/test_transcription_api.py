@@ -166,3 +166,67 @@ def test_get_job_404_for_nonexistent(authed_client: TestClient) -> None:
         "/transcriptions/12345678-1234-1234-1234-123456789012"
     )
     assert response.status_code == 404
+def test_list_jobs_empty(authed_client: TestClient) -> None:
+    """A fresh user has no jobs."""
+    response = authed_client.get("/transcriptions")
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_list_jobs_returns_own_jobs_only(
+    authed_client: TestClient, wav_file: Path, client: TestClient
+) -> None:
+    """List returns only the caller's jobs."""
+    # Caller uploads 2 jobs
+    for i in range(2):
+        authed_client.post(
+            "/transcriptions/upload",
+            files={
+                "file": (
+                    f"test-{i}.wav",
+                    wav_file.read_bytes(),
+                    "audio/wav",
+                )
+            },
+        )
+
+    # Another user uploads 1 job
+    other = client.post(
+        "/auth/register",
+        json={"email": "list-other@example.com", "password": "password1234"},
+    )
+    other_token = other.json()["access_token"]
+    client.post(
+        "/transcriptions/upload",
+        files={"file": ("other.wav", wav_file.read_bytes(), "audio/wav")},
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    response = authed_client.get("/transcriptions")
+    assert response.status_code == 200
+    jobs = response.json()
+    assert len(jobs) == 2
+    for job in jobs:
+        assert job["original_filename"].startswith("test-")
+
+
+def test_transcript_endpoint_requires_auth(client: TestClient) -> None:
+    response = client.get(
+        "/transcriptions/00000000-0000-0000-0000-000000000000/transcript"
+    )
+    assert response.status_code == 401
+
+
+def test_transcript_endpoint_404_for_unfinished_job(
+    authed_client: TestClient, wav_file: Path
+) -> None:
+    """A queued job has no transcript yet → 404."""
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = upload.json()["id"]
+
+    # Immediately request transcript before worker processes
+    response = authed_client.get(f"/transcriptions/{job_id}/transcript")
+    assert response.status_code == 404

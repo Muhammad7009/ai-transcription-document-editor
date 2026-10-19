@@ -113,7 +113,7 @@ class Worker:
         job.status = JobStatus.TRANSCRIBING
         job.started_at = _utcnow_naive()
         self.db.commit()
-        self.db.refresh(job)
+        
 
         log.info(
             "claimed job id=%s user_id=%s filename=%s",

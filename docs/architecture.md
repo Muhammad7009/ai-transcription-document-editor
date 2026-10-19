@@ -72,7 +72,50 @@ explicit warning about lost formatting.
 This avoids a bidirectional-sync problem that would otherwise dominate
 the entire editor phase.
 
-## Audio Pipeline (Planned — Phase 4)
+## Audio Pipeline
+
+Current implementation (Batch 4D-2):
+
+```
+Upload → validate size → save to temp → ffprobe → reject or accept
+       → normalize to 16 kHz mono WAV (ffmpeg)
+       → store normalized file under uploads/{user_id}/{job_id}.wav
+       → create TranscriptionJob (status=queued)
+       → worker polls, claims atomically (SKIP LOCKED)
+       → worker marks status=transcribing
+       → worker loads faster-whisper model (cached singleton)
+       → worker runs model.transcribe(vad_filter=True, beam_size=5)
+       → worker persists Transcript + TranscriptSegments in one commit
+       → worker marks status=completed
+       → (Phase 6) pyannote diarization runs as a second stage
+```
+
+**Model:** faster-whisper `small`, int8 quantization, CPU-only.
+Model weights (~484 MB) are downloaded from HF on first run and
+cached in the `hf_cache` volume (persists across container rebuilds).
+
+**Measured performance (dev environment):**
+
+- Model load (first run): ~30–60 s (includes int8 quantization)
+- Model load (subsequent, cached): ~3–5 s
+- Inference on 2 s silent audio (VAD filters all): < 1 s
+- Inference on 60 s of real speech: pending measurement in QA
+
+**Confidence scores:** `TranscriptSegment.confidence` is derived
+from Whisper's `avg_logprob` via `exp(avg_logprob)`. **This is a
+heuristic, not a calibrated probability.** Useful for relative
+comparison between segments, not absolute trust.
+
+**Why normalize to 16 kHz mono WAV:**
+- Whisper internally resamples to this format anyway.
+- pyannote also expects it (Phase 6).
+- One conversion, one format, one failure mode to debug.
+
+**Why a worker, not inline transcription:**
+- Whisper on CPU runs at roughly real-time factor 1–2×.
+- A 30-minute upload would block a request handler for up to 60 minutes.
+- The API must stay responsive regardless of audio length.
+- This is not optional once real uploads exist.
 
 ```
 Upload → validate size → save to temp → ffprobe → reject or accept

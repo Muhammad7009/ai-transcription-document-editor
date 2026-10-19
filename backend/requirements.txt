@@ -21,6 +21,7 @@ cryptography==44.0.0
 # Machine learning (Phase 4D+)
 faster-whisper==1.1.1
 requests==2.32.3
+av<19
 
 # File uploads (Phase 4)
 python-multipart==0.0.20

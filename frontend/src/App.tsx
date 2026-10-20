@@ -5,6 +5,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import History from "./pages/History";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
+import Record from "./pages/Record";
 import Register from "./pages/Register";
 import Transcript from "./pages/Transcript";
 import Upload from "./pages/Upload";
@@ -46,6 +47,7 @@ export default function App() {
         >
           <Link to="/">Home</Link>
           <Link to="/upload">Upload</Link>
+          <Link to="/record">Record</Link>
           <Link to="/history">History</Link>
           <span style={{ flex: 1 }} />
           <span style={{ color: "var(--color-muted)" }}>{user?.email}</span>
@@ -67,6 +69,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Upload />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/record"
+          element={
+            <ProtectedRoute>
+              <Record />
             </ProtectedRoute>
           }
         />

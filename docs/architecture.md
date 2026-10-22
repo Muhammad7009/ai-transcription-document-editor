@@ -219,7 +219,16 @@ name `backend`.
 - **No GPU assumed.** Model choices default to CPU-compatible variants
   (`faster-whisper` with `int8` compute). GPU acceleration is a
   deployment-time option, not an architectural assumption.
-
+- **Phase 5 scope: recording-only, no incremental.** The original plan
+  called for incremental transcript updates. Whisper does not support
+  true streaming inference; incremental updates would require chunked
+  audio with overlap detection and duplicate suppression — an
+  infrastructure cost we judged not to justify the UX gain for MVP.
+  Recording therefore uploads the complete audio and returns the
+  transcript after processing finishes (same as file upload). The
+  user sees a status indicator (`queued` → `transcribing` →
+  `completed`) rather than partial text appearing in real time.
+  Incremental is deferred indefinitely unless a use case requires it.
 ## Decision Log
 
 Decisions are recorded as they're made. Format: date, decision, reason,

@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir \
         --retries 10 \
         --timeout 120 \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
         -r requirements.txt
 
 COPY app ./app

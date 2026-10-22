@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     whisper_compute_type: str = "int8"
 
     # --- Diarization (Phase 6+) ---
-    huggingface_token: str = ""
+    hf_token: str = ""
     diarization_enabled: bool = False
 
     @property

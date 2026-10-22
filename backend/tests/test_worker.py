@@ -160,3 +160,46 @@ def test_process_job_fails_on_invalid_audio(db_session: Session) -> None:
     db_session.refresh(claimed)
     assert claimed.status == JobStatus.FAILED
     assert claimed.error_message is not None
+# ----------------------------------------------------------------------
+# Speaker label matching (_match_speaker helper)
+# ----------------------------------------------------------------------
+
+def test_match_speaker_no_diarization_returns_none() -> None:
+    """No diarization data → None."""
+    from app.worker import _match_speaker
+
+    assert _match_speaker(0, 1000, None) is None
+    assert _match_speaker(0, 1000, []) is None
+
+
+def test_match_speaker_single_overlap() -> None:
+    """Segment fully inside one diarization segment → that speaker."""
+    from app.services.diarization_service import DiarizationSegment
+    from app.worker import _match_speaker
+
+    diar = [
+        DiarizationSegment(start_ms=0, end_ms=2000, speaker="SPEAKER_00"),
+    ]
+    assert _match_speaker(500, 1500, diar) == "SPEAKER_00"
+
+
+def test_match_speaker_picks_largest_overlap() -> None:
+    """Two diarization segments; pick the one with larger overlap."""
+    from app.services.diarization_service import DiarizationSegment
+    from app.worker import _match_speaker
+
+    diar = [
+        DiarizationSegment(start_ms=0, end_ms=1000, speaker="A"),
+        DiarizationSegment(start_ms=1000, end_ms=3000, speaker="B"),
+    ]
+    # Segment 500–2000 overlaps A by 500, B by 1000 → B wins
+    assert _match_speaker(500, 2000, diar) == "B"
+
+
+def test_match_speaker_no_overlap_returns_none() -> None:
+    """No overlap → None."""
+    from app.services.diarization_service import DiarizationSegment
+    from app.worker import _match_speaker
+
+    diar = [DiarizationSegment(start_ms=0, end_ms=500, speaker="A")]
+    assert _match_speaker(2000, 3000, diar) is None

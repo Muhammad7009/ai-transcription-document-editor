@@ -141,9 +141,31 @@ class Worker:
             self._fail_job(job, f"unexpected error: {exc}")
             return
 
-        self._persist_result(job, result)
+        # Run diarization if enabled. Failure is non-fatal: we log
+        # and continue without speaker labels.
+        diar_segments = None
+        if settings.diarization_enabled:
+            try:
+                from app.services.diarization_service import diarize
 
-    def _persist_result(self, job: TranscriptionJob, result) -> None:
+                diar_segments = diarize(audio_abs)
+                log.info(
+                    "diarization produced %d speaker segments",
+                    len(diar_segments),
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning(
+                    "diarization failed for job %s: %s", job.id, exc
+                )
+                diar_segments = None
+
+        self._persist_result(job, result, diar_segments)
+    def _persist_result(
+        self,
+        job: TranscriptionJob,
+        result,
+        diar_segments=None,
+    ) -> None:
         """Write the transcript and segments, and mark the job complete."""
         transcript = Transcript(
             job_id=job.id,
@@ -152,9 +174,12 @@ class Worker:
             full_text=result.full_text,
         )
         self.db.add(transcript)
-        self.db.flush()  # assign transcript.id
+        self.db.flush()
 
         for idx, seg in enumerate(result.segments):
+            speaker = _match_speaker(
+                seg.start_ms, seg.end_ms, diar_segments
+            )
             self.db.add(
                 TranscriptSegment(
                     transcript_id=transcript.id,
@@ -162,6 +187,7 @@ class Worker:
                     start_ms=seg.start_ms,
                     end_ms=seg.end_ms,
                     text=seg.text,
+                    speaker_label=speaker,
                     confidence=seg.confidence,
                 )
             )
@@ -171,11 +197,11 @@ class Worker:
         job.language = result.language
         job.whisper_model = TRANSCRIPTION_MODEL_NAME
         job.error_message = None
-
         self.db.commit()
-
         log.info(
-            "completed job id=%s segments=%d", job.id, len(result.segments)
+            "completed job id=%s segments=%d",
+            job.id,
+            len(result.segments),
         )
 
     def _fail_job(self, job: TranscriptionJob, message: str) -> None:
@@ -185,7 +211,29 @@ class Worker:
         self.db.commit()
         log.warning("failed job id=%s reason=%s", job.id, message[:200])
 
+def _match_speaker(
+    seg_start_ms: int,
+    seg_end_ms: int,
+    diar_segments,
+) -> str | None:
+    """Return the speaker whose diarization segment overlaps most with
+    the given transcript segment. Returns None if no diarization data
+    or no overlap."""
+    if not diar_segments:
+        return None
 
+    best_overlap = 0
+    best_speaker = None
+
+    for d in diar_segments:
+        overlap_start = max(seg_start_ms, d.start_ms)
+        overlap_end = min(seg_end_ms, d.end_ms)
+        overlap = max(0, overlap_end - overlap_start)
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_speaker = d.speaker
+
+    return best_speaker
 def main() -> None:
     _configure_logging()
 

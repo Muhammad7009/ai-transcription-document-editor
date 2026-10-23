@@ -7,6 +7,7 @@ import {
   type TranscriptResponse,
   type TranscriptionJob,
 } from "../api/transcription";
+import SpeakerBadge from "../components/SpeakerBadge";
 
 type State =
   | { kind: "loading" }
@@ -119,7 +120,12 @@ export default function Transcript() {
                   >
                     {formatTimestamp(seg.start_ms)}
                   </span>
-                  <span>{seg.text}</span>
+                  <span>
+                    {seg.speaker_label && (
+                      <SpeakerBadge speaker={seg.speaker_label} />
+                    )}
+                    {seg.text}
+                  </span>
                 </div>
               ))
             )}

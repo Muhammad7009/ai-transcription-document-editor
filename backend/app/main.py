@@ -5,7 +5,7 @@ FastAPI application entry point.
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, health, transcriptions
+from app.api import auth, documents, health, transcriptions
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -28,11 +28,11 @@ app.add_middleware(
 app.include_router(health.router, tags=["health"])
 app.include_router(auth.router)
 app.include_router(transcriptions.router)
+app.include_router(documents.router)
 
 
 @app.get("/", tags=["root"])
 def root() -> dict[str, str]:
-    """Root endpoint. Confirms the API is reachable."""
     return {
         "name": settings.app_name,
         "version": "0.1.0",

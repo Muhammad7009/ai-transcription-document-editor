@@ -91,6 +91,11 @@ export default function Transcript() {
             {formatDuration(state.job.duration_seconds)} · Language:{" "}
             <code>{state.transcript.language}</code>
           </p>
+          <p style={{ marginTop: "0.75rem" }}>
+            <Link to={`/documents/${state.job.id}`}>
+              ✏️ Open in editor →
+            </Link>
+          </p>
 
           <section style={{ marginTop: "1.5rem" }}>
             {state.transcript.segments.length === 0 ? (

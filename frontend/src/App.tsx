@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 
 import ProtectedRoute from "./components/ProtectedRoute";
+import EditorDemo from "./pages/EditorDemo";
 import History from "./pages/History";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
@@ -49,6 +50,9 @@ export default function App() {
           <Link to="/upload">Upload</Link>
           <Link to="/record">Record</Link>
           <Link to="/history">History</Link>
+          <Link to="/editor-demo" style={{ color: "var(--color-warn)" }}>
+            Editor Demo
+          </Link>
           <span style={{ flex: 1 }} />
           <span style={{ color: "var(--color-muted)" }}>{user?.email}</span>
           <button onClick={onLogout}>Sign out</button>
@@ -93,6 +97,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <Transcript />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/editor-demo"
+          element={
+            <ProtectedRoute>
+              <EditorDemo />
             </ProtectedRoute>
           }
         />

@@ -3,23 +3,31 @@ Document API endpoints.
 
 Three operations:
   - GET  /documents/{id}                     — fetch by ID
+  - PUT  /documents/{id}                     — update content (7D)
   - GET  /transcriptions/{job_id}/document   — get or create for job
-  - (POST /documents will land in 7D for save)
 """
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
-from app.models import User
-from app.schemas.document import DocumentResponse
+from app.models import (
+    JobStatus,
+    Transcript,
+    TranscriptionJob,
+    User,
+)
+from app.schemas.document import DocumentResponse, DocumentUpdate
 from app.services.document_service import (
+    DocumentError,
     TranscriptNotFound,
     get_document_for_user,
     get_or_create_for_transcript,
+    update_document,
 )
 
 router = APIRouter(tags=["documents"])
@@ -29,7 +37,7 @@ router = APIRouter(tags=["documents"])
     "/documents/{document_id}",
     response_model=DocumentResponse,
 )
-def get_document(
+def get_document_endpoint(
     document_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -44,22 +52,44 @@ def get_document(
     return doc
 
 
+@router.put(
+    "/documents/{document_id}",
+    response_model=DocumentResponse,
+)
+def update_document_endpoint(
+    document_id: uuid.UUID,
+    payload: DocumentUpdate = Body(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DocumentResponse:
+    """Update a document's content, title, and plain-text mirror."""
+    try:
+        doc = update_document(
+            db,
+            current_user,
+            document_id,
+            title=payload.title,
+            content_json=payload.content_json,
+            content_text=payload.content_text,
+        )
+    except DocumentError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    return doc
+
+
 @router.get(
     "/transcriptions/{job_id}/document",
     response_model=DocumentResponse,
 )
-def get_or_create_document(
+def get_or_create_document_endpoint(
     job_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DocumentResponse:
-    """Return the document for a job's transcript, creating if needed.
-
-    The job must be `completed` and owned by the caller. If a document
-    already exists for the associated transcript, it's returned as-is.
-    """
-    from app.models import JobStatus, TranscriptionJob
-
+    """Return the document for a job's transcript, creating if needed."""
     job = db.get(TranscriptionJob, job_id)
     if job is None or job.user_id != current_user.id:
         raise HTTPException(
@@ -71,10 +101,6 @@ def get_or_create_document(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Job is not completed yet",
         )
-
-    # Find the transcript for this job
-    from sqlalchemy import select
-    from app.models import Transcript
 
     transcript = db.execute(
         select(Transcript).where(Transcript.job_id == job.id)
@@ -92,5 +118,4 @@ def get_or_create_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Transcript not found",
         )
-
     return doc

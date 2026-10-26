@@ -215,3 +215,33 @@ def _format_timestamp(ms: int) -> str:
     minutes = total_sec // 60
     seconds = total_sec % 60
     return f"{minutes}:{seconds:02d}"
+def update_document(
+    db: Session,
+    user: User,
+    document_id: uuid.UUID,
+    title: str,
+    content_json: str,
+    content_text: str,
+) -> Document:
+    """Update an existing document. Ownership is enforced.
+
+    Raises DocumentError if the document doesn't exist or isn't owned
+    by the user.
+    """
+    doc = get_document_for_user(db, user, document_id)
+    if doc is None:
+        raise DocumentError(f"document {document_id} not found")
+
+    doc.title = title
+    doc.content_json = content_json
+    doc.content_text = content_text
+    db.commit()
+    db.refresh(doc)
+
+    log.info(
+        "updated document %s (%d bytes JSON, %d chars text)",
+        doc.id,
+        len(content_json),
+        len(content_text),
+    )
+    return doc

@@ -224,3 +224,138 @@ def test_get_by_id_404_for_other_users_document(
         headers={"Authorization": f"Bearer {other_token}"},
     )
     assert resp.status_code == 404
+# ----------------------------------------------------------------------
+# Update (PUT)
+# ----------------------------------------------------------------------
+
+def _created_doc(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> dict:
+    """Helper: complete a job and return the created document."""
+    job_id = _complete_job_via_db(
+        db_session, authed_client, authed_client, wav_file
+    )
+    resp = authed_client.get(f"/transcriptions/{job_id}/document")
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def test_update_document_saves_content(
+    authed_client: TestClient,
+    db_session,
+    wav_file: Path,
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    doc_id = doc["id"]
+
+    new_json = '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Edited content"}]}]}'
+    new_text = "Edited content"
+
+    resp = authed_client.put(
+        f"/documents/{doc_id}",
+        json={
+            "title": "New Title",
+            "content_json": new_json,
+            "content_text": new_text,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["title"] == "New Title"
+    assert body["content_json"] == new_json
+    assert body["content_text"] == new_text
+
+    # Reload and verify persistence
+    reloaded = authed_client.get(f"/documents/{doc_id}").json()
+    assert reloaded["title"] == "New Title"
+    assert reloaded["content_text"] == new_text
+
+
+def test_update_document_requires_auth(client: TestClient) -> None:
+    resp = client.put(
+        "/documents/00000000-0000-0000-0000-000000000000",
+        json={
+            "title": "X",
+            "content_json": '{"type":"doc"}',
+            "content_text": "",
+        },
+    )
+    assert resp.status_code == 401
+
+
+def test_update_document_404_for_other_users(
+    authed_client: TestClient,
+    db_session,
+    client: TestClient,
+    wav_file: Path,
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    doc_id = doc["id"]
+
+    other = client.post(
+        "/auth/register",
+        json={"email": "put-other@example.com", "password": "password1234"},
+    )
+    other_token = other.json()["access_token"]
+
+    resp = client.put(
+        f"/documents/{doc_id}",
+        json={
+            "title": "Hijacked",
+            "content_json": '{"type":"doc"}',
+            "content_text": "",
+        },
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert resp.status_code == 404
+
+
+def test_update_document_rejects_invalid_json(
+    authed_client: TestClient,
+    db_session,
+    wav_file: Path,
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    resp = authed_client.put(
+        f"/documents/{doc['id']}",
+        json={
+            "title": "X",
+            "content_json": "not json",
+            "content_text": "",
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_update_document_rejects_wrong_type(
+    authed_client: TestClient,
+    db_session,
+    wav_file: Path,
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    resp = authed_client.put(
+        f"/documents/{doc['id']}",
+        json={
+            "title": "X",
+            "content_json": '{"type":"paragraph"}',  # not "doc"
+            "content_text": "",
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_update_document_rejects_empty_title(
+    authed_client: TestClient,
+    db_session,
+    wav_file: Path,
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    resp = authed_client.put(
+        f"/documents/{doc['id']}",
+        json={
+            "title": "",
+            "content_json": '{"type":"doc"}',
+            "content_text": "",
+        },
+    )
+    assert resp.status_code == 422

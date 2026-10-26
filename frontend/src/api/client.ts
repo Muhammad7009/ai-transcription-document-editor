@@ -188,3 +188,10 @@ export function postFormData<T>(
     xhr.send(formData);
   });
 }
+export function put<T>(
+  path: string,
+  body?: unknown,
+  options?: RequestOptions,
+): Promise<T> {
+  return request<T>(path, { ...options, method: "PUT", body });
+}

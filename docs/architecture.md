@@ -186,6 +186,68 @@ The user-facing application is a React SPA with the following routes:
 - Search/filter (Phase 9)
 - Real-time transcript updates during processing (Phase 5)
 - Recording from the microphone (Phase 5)
+## Document Editor
+
+The document editor is a two-layer system: **transcripts** (immutable source of truth) and **documents** (editable artifacts derived from transcripts).
+
+### Data flow
+
+```
+TranscriptSegment rows (immutable, timestamped, speaker-labeled)
+        │
+        │ one-time projection (backend)
+        ▼
+Document.content_json  (Tiptap / ProseMirror JSON tree)
+Document.content_text  (denormalized plain text for search/export)
+        │
+        │ user edits in the browser
+        ▼
+Tiptap editor state
+        │
+        │ explicit save
+        ▼
+PUT /documents/{id} → persisted back to content_json + content_text
+```
+
+**Key properties:**
+
+- A document is created **lazily** on first "Open in editor." If the document already exists (e.g. from a prior edit), it is returned as-is without re-projecting.
+- After creation, the **document is authoritative**. Edits to the document do **not** flow back into `TranscriptSegment` rows.
+- The transcript remains available as the immutable record of "what was actually said." A future "re-sync from transcript" feature (Phase 9+) would regenerate `content_json` from segments, with an explicit warning about lost edits.
+- **Storage**: `content_json` is Tiptap JSON serialized as a string. `content_text` is the concatenation of all paragraph text, kept in sync on every save. Both are `LONGTEXT` in MySQL.
+
+### Projection format
+
+Each `TranscriptSegment` becomes a paragraph. Speaker label (if any) becomes a bold prefix. Timestamp becomes an italic `[M:SS]` annotation. Empty segments are skipped. If the transcript has no segments, a placeholder paragraph is inserted.
+
+Example:
+```
+**Speaker 1**: *[0:00]* Hello everyone, welcome to the meeting.
+**Speaker 2**: *[0:03]* Thanks for having me.
+```
+
+### Editor stack
+
+- **Tiptap v2** (ProseMirror-based) with extensions for bold, italic, underline, headings, lists, blockquote, code, text alignment, and links.
+- Content is loaded from `content_json` on mount; changes trigger `onChange(json, text)`.
+- Dirty state is detected by comparing the current editor JSON to the last-saved JSON (`JSON.stringify` comparison). Simple but sufficient for MVP.
+- **Save** is explicit — button click or Ctrl/Cmd+S. There is no auto-save.
+- **Concurrent saves**: last-writer-wins. No optimistic concurrency control in MVP. The `updated_at` timestamp records the most recent successful save.
+
+### Security
+
+- All document endpoints enforce `user_id == current_user.id`. Foreign documents return 404 (not 403) to prevent probing.
+- `content_json` is validated on the backend: parses as JSON, has `type="doc"`, `content` is an array. Full ProseMirror schema validation is the frontend's job.
+- Text is stored verbatim; Tiptap escapes HTML during rendering. `<script>` in text does not execute.
+- Document IDs are UUIDs; guessing another user's ID returns 404.
+
+### Future improvements (post-MVP)
+
+- **Optimistic concurrency**: add a `version` column, reject saves with stale version (409 Conflict).
+- **Auto-save**: periodic background save with "Saving…" indicator.
+- **Re-sync from transcript**: button to regenerate `content_json` from `TranscriptSegment` rows, with confirmation dialog.
+- **Version history**: keep previous `content_json` snapshots for "restore to earlier version."
+- **Collaborative editing**: Tiptap has Y.js-based collaboration extensions if needed.
 ## Deployment Topology (Development)
 
 Docker Compose services, all running inside WSL2:

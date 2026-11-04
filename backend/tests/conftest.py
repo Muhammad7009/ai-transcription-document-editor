@@ -5,6 +5,15 @@ Auth tests write real rows to MySQL — mocking the DB hides transaction
 bugs. Cleanup is explicit via the `clean_db` fixture.
 """
 
+import os
+
+# Force huggingface_hub into offline mode for all tests.
+# Uses cached model files only; skips the network verification call
+# that would otherwise run on every pipeline load. Prevents the
+# `test_diarize_two_speakers` test from failing when HF has a
+# transient outage.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
 from collections.abc import Generator
 
 import pytest
@@ -27,14 +36,19 @@ def db_session() -> Generator[Session, None, None]:
 
 @pytest.fixture
 def clean_db(db_session: Session) -> Generator[None, None, None]:
-    """Truncate users and refresh_tokens before and after the test."""
+    """Truncate all user-scoped tables before and after the test.
+
+    Deleting User cascades to TranscriptionJob, Transcript,
+    TranscriptSegment, Document, and ExportedFile via FK CASCADE.
+    RefreshToken is also cascaded but we delete it explicitly for
+    safety.
+    """
     _truncate(db_session)
     yield
     _truncate(db_session)
 
 
 def _truncate(session: Session) -> None:
-    # Delete refresh_tokens first: FK depends on users.
     session.execute(delete(RefreshToken))
     session.execute(delete(User))
     session.commit()

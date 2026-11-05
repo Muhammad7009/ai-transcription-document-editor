@@ -129,7 +129,7 @@ def test_export_unsupported_format_returns_400(
     doc = _create_doc(authed_client, db_session, wav_file)
     resp = authed_client.post(
         f"/documents/{doc['id']}/export",
-        json={"format": "docx"},  # not yet supported in 8A
+        json={"format": "xyz"},  # permanently unsupported
     )
     assert resp.status_code == 400
     assert "not yet supported" in resp.json()["detail"]
@@ -244,3 +244,79 @@ def test_download_404_for_foreign_export(
         headers={"Authorization": f"Bearer {other_token}"},
     )
     assert resp.status_code == 404
+# ----------------------------------------------------------------------
+# DOCX export (8B)
+# ----------------------------------------------------------------------
+
+def test_export_docx_succeeds(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """Create a DOCX export and verify it's a valid ZIP archive."""
+    import zipfile
+    from io import BytesIO
+
+    doc = _create_doc(authed_client, db_session, wav_file)
+    resp = authed_client.post(
+        f"/documents/{doc['id']}/export",
+        json={"format": "docx"},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["format"] == "docx"
+    assert body["file_size_bytes"] > 1000  # DOCX has overhead
+
+    # Download and verify it's a valid DOCX (a ZIP with [Content_Types].xml)
+    dl = authed_client.get(body["download_url"])
+    assert dl.status_code == 200
+    assert (
+        "openxmlformats" in dl.headers["content-type"]
+        or "docx" in dl.headers["content-type"]
+    )
+
+    zip_bytes = BytesIO(dl.content)
+    with zipfile.ZipFile(zip_bytes) as zf:
+        names = zf.namelist()
+        assert "[Content_Types].xml" in names
+        assert "word/document.xml" in names
+
+
+def test_export_docx_contains_text(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """Verify the DOCX contains the transcript text (via XML body)."""
+    import zipfile
+    from io import BytesIO
+
+    doc = _create_doc(authed_client, db_session, wav_file)
+    resp = authed_client.post(
+        f"/documents/{doc['id']}/export",
+        json={"format": "docx"},
+    )
+    body = resp.json()
+    dl = authed_client.get(body["download_url"])
+
+    with zipfile.ZipFile(BytesIO(dl.content)) as zf:
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+
+    # "Hello." and "World." come from our test transcript segments
+    assert "Hello" in doc_xml or "World" in doc_xml
+    # Speaker labels should be present
+    assert "Speaker" in doc_xml
+
+
+def test_list_exports_mixed_formats(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """Create TXT and DOCX exports; list shows both."""
+    doc = _create_doc(authed_client, db_session, wav_file)
+    authed_client.post(
+        f"/documents/{doc['id']}/export", json={"format": "txt"}
+    )
+    authed_client.post(
+        f"/documents/{doc['id']}/export", json={"format": "docx"}
+    )
+
+    resp = authed_client.get(f"/documents/{doc['id']}/exports")
+    assert resp.status_code == 200
+    formats = {e["format"] for e in resp.json()}
+    assert formats == {"txt", "docx"}

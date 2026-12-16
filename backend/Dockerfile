@@ -30,7 +30,7 @@ COPY pytest.ini .
 # Non-root user. Also pre-create the HF cache directory so the
 # hf_cache volume mount has a writable home.
 RUN useradd --create-home --uid 1000 appuser \
-    && mkdir -p /app/hf_cache \
+    && mkdir -p /app/hf_cache /app/uploads /app/exports \
     && chown -R appuser:appuser /app
 USER appuser
 

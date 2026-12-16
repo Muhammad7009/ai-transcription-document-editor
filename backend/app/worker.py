@@ -12,7 +12,7 @@ Batch 4C uses a stub transcription (see transcription_service). Batch
 4D replaces the stub with faster-whisper. The worker code does not
 change.
 """
-
+from sqlalchemy.exc import OperationalError
 import logging
 import os
 import signal
@@ -71,14 +71,28 @@ class Worker:
 
     # ------------------------------------------------------------------
     # Main loop
-    # ------------------------------------------------------------------
-
+    # -------------    
     def run_forever(self) -> None:
         log.info(
             "worker starting (poll_interval=%.1fs)", self.poll_interval
         )
         while self._running:
-            claimed = self._claim_next_job()
+            try:
+                claimed = self._claim_next_job()
+            except OperationalError as exc:
+                log.warning(
+                    "database unavailable while claiming job; "
+                    "retrying in %.1fs: %s",
+                    self.poll_interval,
+                    exc,
+                )
+                try:
+                    self.db.rollback()
+                except Exception:
+                    pass
+                time.sleep(self.poll_interval)
+                continue
+
             if claimed is None:
                 time.sleep(self.poll_interval)
                 continue

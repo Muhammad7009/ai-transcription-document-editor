@@ -9,6 +9,7 @@ from typing import Sequence, Union
 from app.db.types import UUIDBinary
 from alembic import op
 import sqlalchemy as sa
+import app.db.types
 
 
 # revision identifiers, used by Alembic.

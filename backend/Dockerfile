@@ -3,10 +3,21 @@ FROM python:3.12-slim-bookworm
 # System dependencies.
 # - ffmpeg: audio decoding/encoding, required by Whisper.
 # - curl: used by Docker healthcheck.
+FROM python:3.12-slim-bookworm
+
+# System dependencies.
+# - ffmpeg: audio decoding/encoding, required by Whisper.
+# - curl: used by Docker healthcheck.
+# - libpango*, libcairo2, libgdk-pixbuf, libffi: WeasyPrint (Phase 8C).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg \
         curl \
+        libpango-1.0-0 \
+        libpangoft2-1.0-0 \
+        libcairo2 \
+        libgdk-pixbuf-2.0-0 \
+        libffi-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Prefer IPv4 over IPv6 for all name resolution inside the container.

@@ -46,8 +46,8 @@ COMMON="-v $HOME/models:/models:ro --env-file $HOME/atde-pod.env \
 podman run -d --pod atde_pod --name atde_backend $COMMON \
   -v $PWD/backend/alembic:/app/alembic:ro \
   -v $PWD/backend/alembic.ini:/app/alembic.ini:ro \
+  -v $PWD/backend/tests:/app/tests:ro \
   atde-backend
-
 podman run -d --pod atde_pod --name atde_worker $COMMON \
   --restart=on-failure:5 \
   atde-backend python -m app.worker

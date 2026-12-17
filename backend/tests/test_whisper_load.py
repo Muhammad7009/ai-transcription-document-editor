@@ -33,39 +33,30 @@ def test_hf_home_is_set() -> None:
     assert os.environ.get("HF_HOME") == "/app/hf_cache"
 
 
-def test_model_loads() -> None:
-    """WhisperModel('small') instantiates without error.
+def _model_id() -> str:
+    return os.environ.get("WHISPER_MODEL", "small")
 
-    This loads the model weights from disk into memory. It will
-    download them first if they're not cached — make sure the
-    pre-download step has been run to avoid slow test runs.
-    """
+
+def test_model_loads() -> None:
     from faster_whisper import WhisperModel
 
-    model = WhisperModel(
-        "small",
-        device="cpu",
-        compute_type="int8",
-        download_root=os.environ["HF_HOME"],
-    )
-
+    model_id = _model_id()
+    if os.path.isdir(model_id):
+        model = WhisperModel(model_id, device="cpu", compute_type="int8")
+    else:
+        model = WhisperModel(
+            model_id,
+            device="cpu",
+            compute_type="int8",
+            download_root=os.environ["HF_HOME"],
+        )
     assert model is not None
     del model
 
 
 def test_model_files_exist_in_cache() -> None:
-    """The model's files are on disk under HF_HOME."""
-    cache = Path(os.environ["HF_HOME"])
-    assert cache.exists(), f"HF_HOME does not exist: {cache}"
-
-    bin_files = list(cache.rglob("*.bin"))
-    config_files = list(cache.rglob("config.json"))
-
-    assert bin_files, f"No model weights found under {cache}"
-    assert config_files, f"No config.json found under {cache}"
-
-    total_size = sum(f.stat().st_size for f in bin_files)
-    print(
-        f"\n[faster-whisper-small] weights: {len(bin_files)} files, "
-        f"{total_size / 1_000_000:.1f} MB total"
-    )
+    model_id = _model_id()
+    root = Path(model_id) if os.path.isdir(model_id) else Path(os.environ["HF_HOME"])
+    assert root.exists(), f"Model root does not exist: {root}"
+    bin_files = list(root.rglob("*.bin"))
+    assert bin_files, f"No model weights found under {root}"

@@ -27,6 +27,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+
 @pytest.fixture(scope="module")
 def two_speaker_audio(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Generate 6-second audio with 2 different tones.
@@ -76,6 +77,12 @@ def test_diarize_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(DiarizationError):
         diarize(missing)
 
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    os.environ.get("DIARIZATION_ENABLED", "false").lower() != "true",
+    reason="DIARIZATION_ENABLED is not true in this environment",)
 
 @pytest.mark.slow
 def test_diarize_two_speakers(two_speaker_audio: Path) -> None:

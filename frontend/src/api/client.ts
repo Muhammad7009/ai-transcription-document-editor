@@ -195,3 +195,83 @@ export function put<T>(
 ): Promise<T> {
   return request<T>(path, { ...options, method: "PUT", body });
 }
+// ---------------------------------------------------------------------------
+// Binary download helper (for exports — PDF/DOCX/TXT files)
+// ---------------------------------------------------------------------------
+
+export interface BlobResponse {
+  blob: Blob;
+  /** Server-chosen filename from Content-Disposition, if present. */
+  filename: string | null;
+  contentType: string | null;
+}
+
+/**
+ * Fetch a binary endpoint (e.g. an export download) with the same auth +
+ * refresh-on-401 semantics as `request()`, but returning a Blob instead
+ * of JSON. Also parses Content-Disposition for the server-chosen filename.
+ */
+export async function getBlob(
+  path: string,
+  options: RequestOptions = {},
+): Promise<BlobResponse> {
+  const { headers = {}, skipAuthRetry = false } = options;
+
+  const finalHeaders: Record<string, string> = {
+    Accept: "*/*",
+    ...headers,
+  };
+
+  const token = getAccessToken();
+  if (token && !finalHeaders.Authorization) {
+    finalHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "GET",
+    headers: finalHeaders,
+    credentials: "include",
+  });
+
+  if (response.status === 401 && !skipAuthRetry) {
+    const attempts = options._refreshAttempts ?? 0;
+    if (attempts < MAX_REFRESH_ATTEMPTS) {
+      const refreshed = await tryRefresh();
+      if (refreshed) {
+        return getBlob(path, {
+          ...options,
+          _refreshAttempts: attempts + 1,
+        });
+      }
+    }
+    throw new ApiError(401, "Unauthorized after refresh attempt");
+  }
+
+  if (!response.ok) {
+    let detail = `Request failed: ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      if (typeof errorBody.detail === "string") detail = errorBody.detail;
+    } catch {
+      // non-JSON error body
+    }
+    throw new ApiError(response.status, detail);
+  }
+
+  const blob = await response.blob();
+  const filename = parseContentDispositionFilename(
+    response.headers.get("content-disposition"),
+  );
+  const contentType = response.headers.get("content-type");
+  return { blob, filename, contentType };
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  // Handles: filename="foo.pdf", filename=foo.pdf, filename*=UTF-8''...
+  const quoted = /filename="([^"]+)"/i.exec(header);
+  if (quoted) return quoted[1];
+  const bare = /filename=([^;\s]+)/i.exec(header);
+  if (bare) return bare[1];
+  return null;
+}

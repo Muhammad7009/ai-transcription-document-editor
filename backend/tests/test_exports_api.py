@@ -1,5 +1,5 @@
 """
-Endpoint tests for the export system (TXT only in 8A).
+Endpoint tests for the export system (TXT, DOCX, PDF).
 """
 
 import uuid
@@ -303,11 +303,10 @@ def test_export_docx_contains_text(
     # Speaker labels should be present
     assert "Speaker" in doc_xml
 
-
 def test_list_exports_mixed_formats(
     authed_client: TestClient, db_session, wav_file: Path
 ) -> None:
-    """Create TXT and DOCX exports; list shows both."""
+    """Create TXT, DOCX, and PDF exports; list shows all three."""
     doc = _create_doc(authed_client, db_session, wav_file)
     authed_client.post(
         f"/documents/{doc['id']}/export", json={"format": "txt"}
@@ -315,8 +314,38 @@ def test_list_exports_mixed_formats(
     authed_client.post(
         f"/documents/{doc['id']}/export", json={"format": "docx"}
     )
+    authed_client.post(
+        f"/documents/{doc['id']}/export", json={"format": "pdf"}
+    )
 
     resp = authed_client.get(f"/documents/{doc['id']}/exports")
     assert resp.status_code == 200
     formats = {e["format"] for e in resp.json()}
-    assert formats == {"txt", "docx"}
+    assert formats == {"txt", "docx", "pdf"}
+    # ----------------------------------------------------------------------
+# PDF export (8C)
+# ----------------------------------------------------------------------
+
+def test_export_pdf_succeeds(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """Create a PDF export and verify it's a valid PDF."""
+    doc = _create_doc(authed_client, db_session, wav_file)
+    resp = authed_client.post(
+        f"/documents/{doc['id']}/export",
+        json={"format": "pdf"},
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["format"] == "pdf"
+    assert body["file_size_bytes"] > 500  # PDF overhead
+
+    # Download and verify headers
+    dl = authed_client.get(body["download_url"])
+    assert dl.status_code == 200
+    assert "application/pdf" in dl.headers["content-type"]
+    assert "attachment" in dl.headers["content-disposition"]
+
+    # PDF magic bytes at offset 0 and standard trailer
+    assert dl.content.startswith(b"%PDF-")
+    assert b"%%EOF" in dl.content[-1024:]

@@ -8,7 +8,7 @@ exported_files table.
 Supported formats:
   - txt   (Batch 8A)
   - docx  (Batch 8B)
-  - pdf   (Batch 8C, pending)
+  - pdf   (Batch 8C)
 """
 
 import io
@@ -36,7 +36,7 @@ class UnsupportedFormat(ExportError):
     """The requested format is not implemented."""
 
 
-SUPPORTED_FORMATS = {"txt", "docx"}
+SUPPORTED_FORMATS = {"txt", "docx","pdf"}
 
 
 def export_document(
@@ -55,11 +55,13 @@ def export_document(
 
     settings = get_settings()
 
-    # Generate content
+        # Generate content
     if fmt == "txt":
         content_bytes = _generate_txt(document)
     elif fmt == "docx":
         content_bytes = _generate_docx(document)
+    elif fmt == "pdf":
+        content_bytes = _generate_pdf(document)
     else:
         raise UnsupportedFormat(f"no generator for '{fmt}'")
 
@@ -282,3 +284,176 @@ def _add_list_item(docx, item: dict, bullet: bool) -> None:
                 _add_inline_to_para(para, inline)
         else:
             _add_node_to_docx(docx, child, None)  # fallback
+# ----------------------------------------------------------------------
+# PDF generator (Batch 8C)
+# ----------------------------------------------------------------------
+
+_PDF_CSS = """
+@page { size: A4; margin: 2cm; }
+body { font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
+       font-size: 11pt; line-height: 1.5; color: #222; }
+h1 { font-size: 20pt; margin-bottom: 0.6em; }
+h2 { font-size: 16pt; margin-top: 1.2em; margin-bottom: 0.5em; }
+h3 { font-size: 13pt; margin-top: 1.1em; margin-bottom: 0.4em; }
+h4, h5, h6 { font-size: 11pt; margin-top: 1em; margin-bottom: 0.4em;
+             font-weight: bold; }
+p { margin: 0 0 0.5em 0; }
+ul, ol { margin: 0 0 0.5em 1.5em; padding: 0; }
+li { margin-bottom: 0.2em; }
+blockquote { margin: 0.5em 1em; padding-left: 1em;
+             border-left: 3px solid #ccc; color: #555; }
+pre { background: #f4f4f4; padding: 0.7em; border-radius: 3px;
+      font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+      font-size: 9.5pt; white-space: pre-wrap; }
+code { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+       font-size: 0.95em; }
+a { color: #0066cc; text-decoration: underline; }
+.doc-title { border-bottom: 1px solid #ccc; padding-bottom: 0.3em; }
+"""
+
+
+def _generate_pdf(document: Document) -> bytes:
+    """PDF export: walk Tiptap JSON, render HTML, produce PDF via WeasyPrint.
+
+    Mirrors the DOCX generator's formatting: same title, headings,
+    lists, blockquote, code blocks, and inline marks (bold, italic,
+    underline, code, link). The HTML is rendered by WeasyPrint, which
+    applies the CSS above.
+    """
+    from weasyprint import HTML  # lazy import — heavy dependency
+
+    try:
+        content = json.loads(document.content_json)
+    except json.JSONDecodeError as exc:
+        raise ExportError(f"document JSON is malformed: {exc}") from exc
+
+    title = document.title.strip() or "Untitled"
+    nodes = content.get("content", [])
+
+    if not nodes:
+        body_html = "<p><em>(empty document)</em></p>"
+    else:
+        body_html = "".join(_render_node_html(node) for node in nodes)
+
+    html = (
+        "<!DOCTYPE html>"
+        '<html><head><meta charset="utf-8">'
+        f"<title>{_escape_html(title)}</title>"
+        f"<style>{_PDF_CSS}</style>"
+        "</head><body>"
+        f'<h1 class="doc-title">{_escape_html(title)}</h1>'
+        f"{body_html}"
+        "</body></html>"
+    )
+
+    try:
+        return HTML(string=html).write_pdf()
+    except Exception as exc:  # WeasyPrint raises various types
+        raise ExportError(f"PDF generation failed: {exc}") from exc
+
+
+def _render_node_html(node: dict) -> str:
+    """Render a Tiptap block node to HTML."""
+    node_type = node.get("type")
+    attrs = node.get("attrs", {}) or {}
+    content = node.get("content", []) or []
+
+    align = attrs.get("textAlign")
+    align_style = (
+        f' style="text-align:{align}"'
+        if align in {"left", "center", "right", "justify"}
+        else ""
+    )
+
+    if node_type == "paragraph":
+        inner = "".join(_render_inline_html(c) for c in content)
+        return f"<p{align_style}>{inner}</p>"
+
+    if node_type == "heading":
+        level = int(attrs.get("level", 1))
+        level = max(1, min(6, level))
+        inner = "".join(_render_inline_html(c) for c in content)
+        return f"<h{level}{align_style}>{inner}</h{level}>"
+
+    if node_type == "bulletList":
+        items = "".join(_render_list_item_html(it) for it in content)
+        return f"<ul>{items}</ul>"
+
+    if node_type == "orderedList":
+        items = "".join(_render_list_item_html(it) for it in content)
+        return f"<ol>{items}</ol>"
+
+    if node_type == "blockquote":
+        inner = "".join(_render_node_html(c) for c in content)
+        return f"<blockquote>{inner}</blockquote>"
+
+    if node_type == "codeBlock":
+        text = "".join(
+            c.get("text", "") for c in content if c.get("type") == "text"
+        )
+        return f"<pre><code>{_escape_html(text)}</code></pre>"
+
+    # Unknown block — dump its text
+    inner = "".join(_render_inline_html(c) for c in content)
+    return f"<p>{inner}</p>"
+
+
+def _render_list_item_html(item: dict) -> str:
+    """Render a Tiptap listItem node to an HTML <li>."""
+    parts = []
+    for child in item.get("content", []) or []:
+        if child.get("type") == "paragraph":
+            inner = "".join(
+                _render_inline_html(c) for c in child.get("content", []) or []
+            )
+            parts.append(inner)
+        else:
+            parts.append(_render_node_html(child))
+    return f"<li>{''.join(parts)}</li>"
+
+
+def _render_inline_html(node: dict) -> str:
+    """Render a Tiptap inline node (text with marks) to HTML."""
+    if node.get("type") != "text":
+        return ""
+
+    text = node.get("text", "")
+    if not text:
+        return ""
+
+    result = _escape_html(text)
+    marks = node.get("marks", []) or []
+    mark_types = {m.get("type") for m in marks}
+
+    # Innermost first — wrap outward
+    if "code" in mark_types:
+        result = f"<code>{result}</code>"
+    if "bold" in mark_types:
+        result = f"<strong>{result}</strong>"
+    if "italic" in mark_types:
+        result = f"<em>{result}</em>"
+    if "underline" in mark_types:
+        result = f"<u>{result}</u>"
+    if "link" in mark_types:
+        for m in marks:
+            if m.get("type") == "link":
+                href = (m.get("attrs") or {}).get("href", "")
+                if href:
+                    safe_href = _escape_html_attr(href)
+                    result = f'<a href="{safe_href}">{result}</a>'
+                break
+    return result
+
+
+def _escape_html(text: str) -> str:
+    """Escape text content for safe HTML embedding."""
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _escape_html_attr(text: str) -> str:
+    """Escape an attribute value for HTML embedding."""
+    return _escape_html(text).replace('"', "&quot;")

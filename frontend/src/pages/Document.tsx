@@ -11,6 +11,10 @@ import {
   type DocumentResponse,
 } from "../api/document";
 import TiptapEditor from "../components/editor/TiptapEditor";
+import {
+  exportAndDownload,
+  type ExportFormat,
+} from "../api/exports";
 
 type State =
   | { kind: "loading" }
@@ -29,6 +33,8 @@ type State =
 export default function DocumentPage() {
   const { transcriptId } = useParams<{ transcriptId: string }>();
   const [state, setState] = useState<State>({ kind: "loading" });
+  const [exporting, setExporting] = useState<ExportFormat | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Refs to keep current values accessible inside event listeners
   const titleRef = useRef<string>("");
@@ -131,6 +137,19 @@ export default function DocumentPage() {
       if (state.kind === "ready") {
         setState({ ...state, saving: false, saveError: message });
       }
+    }
+  }
+    async function handleExport(format: ExportFormat) {
+    if (state.kind !== "ready" || exporting !== null) return;
+    setExporting(format);
+    setExportError(null);
+    try {
+      await exportAndDownload(state.document.id, format);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setExportError(message);
+    } finally {
+      setExporting(null);
     }
   }
 
@@ -262,6 +281,88 @@ export default function DocumentPage() {
           >
             Edits are saved when you click Save or press Ctrl+S.
           </p>
+                    <div
+            style={{
+              marginTop: "1.5rem",
+              padding: "1rem",
+              border: "1px solid var(--color-border)",
+              borderRadius: 4,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "0.75rem",
+                flexWrap: "wrap",
+              }}
+            >
+              <span
+                style={{
+                  fontSize: "0.9rem",
+                  color: "var(--color-muted)",
+                }}
+              >
+                Export as:
+              </span>
+              {(["txt", "docx", "pdf"] as ExportFormat[]).map((fmt) => {
+                const isActive = exporting === fmt;
+                const disabled =
+                  state.dirty ||
+                  state.saving ||
+                  (exporting !== null && !isActive);
+                return (
+                  <button
+                    key={fmt}
+                    onClick={() => handleExport(fmt)}
+                    disabled={disabled}
+                    style={{
+                      padding: "0.4rem 0.9rem",
+                      fontSize: "0.85rem",
+                      borderRadius: 4,
+                      border: "1px solid var(--color-border)",
+                      background: isActive
+                        ? "var(--color-fg)"
+                        : "transparent",
+                      color: isActive
+                        ? "var(--color-bg)"
+                        : "var(--color-fg)",
+                      cursor: disabled ? "not-allowed" : "pointer",
+                      opacity: disabled ? 0.5 : 1,
+                    }}
+                  >
+                    {isActive
+                      ? `Exporting ${fmt.toUpperCase()}…`
+                      : fmt.toUpperCase()}
+                  </button>
+                );
+              })}
+            </div>
+            {state.dirty && (
+              <p
+                style={{
+                  fontSize: "0.8rem",
+                  color: "var(--color-warn)",
+                  marginTop: "0.5rem",
+                  marginBottom: 0,
+                }}
+              >
+                Save your changes before exporting.
+              </p>
+            )}
+            {exportError && (
+              <p
+                style={{
+                  fontSize: "0.85rem",
+                  color: "var(--color-error)",
+                  marginTop: "0.5rem",
+                  marginBottom: 0,
+                }}
+              >
+                Export failed: {exportError}
+              </p>
+            )}
+          </div>
         </>
       )}
     </main>

@@ -8,10 +8,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
 from app.main import app
 
-
+from sqlalchemy import select
 pytestmark = pytest.mark.usefixtures("clean_db")
 
 
@@ -229,4 +228,222 @@ def test_transcript_endpoint_404_for_unfinished_job(
 
     # Immediately request transcript before worker processes
     response = authed_client.get(f"/transcriptions/{job_id}/transcript")
+    assert response.status_code == 404
+# ----------------------------------------------------------------------
+# Delete (Phase 9A)
+# ----------------------------------------------------------------------
+
+def test_delete_requires_auth(client: TestClient) -> None:
+    """DELETE /transcriptions/{id} requires authentication."""
+    response = client.delete(
+        "/transcriptions/00000000-0000-0000-0000-000000000000"
+    )
+    assert response.status_code == 401
+
+
+def test_delete_queued_job_204(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """Deleting a queued job returns 204 and removes the audio file."""
+    from app.core.config import get_settings
+    from app.models import TranscriptionJob
+
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert upload.status_code == 201
+    job_id = uuid.UUID(upload.json()["id"])
+
+    # Capture the audio file path before deleting
+    audio_rel_path = db_session.execute(
+        select(TranscriptionJob.audio_path).where(
+            TranscriptionJob.id == job_id
+        )
+    ).scalar_one()
+    audio_abs_path = Path(get_settings().upload_dir) / audio_rel_path
+    assert audio_abs_path.exists()
+
+    response = authed_client.delete(f"/transcriptions/{job_id}")
+    assert response.status_code == 204
+    db_session.rollback()
+
+    # Job row gone
+    assert (
+        db_session.execute(
+            select(TranscriptionJob).where(TranscriptionJob.id == job_id)
+        ).scalar_one_or_none()
+        is None
+    )
+    # Audio file gone
+    assert not audio_abs_path.exists()
+
+
+def test_delete_own_job_cascades_all(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """Deleting a fully-populated job removes rows in all 5 tables and
+    unlinks both the audio and export files."""
+    from app.core.config import get_settings
+    from app.models import (
+        Document,
+        ExportedFile,
+        JobStatus,
+        Transcript,
+        TranscriptSegment,
+        TranscriptionJob,
+    )
+
+    # --- Upload a job ---
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert upload.status_code == 201
+    job_id = uuid.UUID(upload.json()["id"])
+
+    # --- Complete job + transcript + segments ---
+    job = db_session.get(TranscriptionJob, job_id)
+    job.status = JobStatus.COMPLETED
+    job.language = "en"
+    db_session.commit()
+
+    transcript = Transcript(
+        job_id=job.id,
+        user_id=job.user_id,
+        language="en",
+        full_text="Hello. World.",
+    )
+    db_session.add(transcript)
+    db_session.commit()
+    db_session.refresh(transcript)
+    transcript_id = transcript.id
+
+    db_session.add(
+        TranscriptSegment(
+            transcript_id=transcript_id,
+            segment_index=0,
+            start_ms=0,
+            end_ms=1000,
+            text="Hello.",
+            speaker_label="SPEAKER_00",
+        )
+    )
+    db_session.add(
+        TranscriptSegment(
+            transcript_id=transcript_id,
+            segment_index=1,
+            start_ms=1000,
+            end_ms=2000,
+            text="World.",
+            speaker_label="SPEAKER_01",
+        )
+    )
+    db_session.commit()
+
+    # --- Open document (creates Document via projection) ---
+    doc_resp = authed_client.get(f"/transcriptions/{job_id}/document")
+    assert doc_resp.status_code == 200
+    doc_id = uuid.UUID(doc_resp.json()["id"])
+
+    # --- Create an export so the cascade reaches exported_files ---
+    export_resp = authed_client.post(
+        f"/documents/{doc_id}/export",
+        json={"format": "txt"},
+    )
+    assert export_resp.status_code == 201
+    export_id = uuid.UUID(export_resp.json()["id"])
+
+    # --- Capture file paths before delete ---
+    settings = get_settings()
+    audio_rel_path = db_session.execute(
+        select(TranscriptionJob.audio_path).where(
+            TranscriptionJob.id == job_id
+        )
+    ).scalar_one()
+    export_rel_path = db_session.execute(
+        select(ExportedFile.file_path).where(
+            ExportedFile.id == export_id
+        )
+    ).scalar_one()
+
+    audio_abs_path = Path(settings.upload_dir) / audio_rel_path
+    export_abs_path = Path(settings.export_dir) / export_rel_path
+    assert audio_abs_path.exists()
+    assert export_abs_path.exists()
+
+    # --- DELETE ---
+    response = authed_client.delete(f"/transcriptions/{job_id}")
+    assert response.status_code == 204
+    db_session.rollback()
+
+    # --- All 5 tables' rows are gone ---
+    assert (
+        db_session.execute(
+            select(TranscriptionJob).where(TranscriptionJob.id == job_id)
+        ).scalar_one_or_none()
+        is None
+    )
+    assert (
+        db_session.execute(
+            select(Transcript).where(Transcript.id == transcript_id)
+        ).scalar_one_or_none()
+        is None
+    )
+    assert (
+        db_session.execute(
+            select(TranscriptSegment).where(
+                TranscriptSegment.transcript_id == transcript_id
+            )
+        )
+        .scalars()
+        .all()
+        == []
+    )
+    assert (
+        db_session.execute(
+            select(Document).where(Document.id == doc_id)
+        ).scalar_one_or_none()
+        is None
+    )
+    assert (
+        db_session.execute(
+            select(ExportedFile).where(ExportedFile.id == export_id)
+        ).scalar_one_or_none()
+        is None
+    )
+
+    # --- Files gone from disk ---
+    assert not audio_abs_path.exists()
+    assert not export_abs_path.exists()
+
+
+def test_delete_foreign_job_404(
+    authed_client: TestClient, wav_file: Path, client: TestClient
+) -> None:
+    """A second user cannot delete the first user's job (404, not 403)."""
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = upload.json()["id"]
+
+    other_reg = client.post(
+        "/auth/register",
+        json={"email": "del-other@example.com", "password": "password1234"},
+    )
+    other_token = other_reg.json()["access_token"]
+
+    response = client.delete(
+        f"/transcriptions/{job_id}",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert response.status_code == 404
+
+
+def test_delete_unknown_job_404(authed_client: TestClient) -> None:
+    """DELETE on a random UUID returns 404."""
+    response = authed_client.delete(
+        "/transcriptions/12345678-1234-1234-1234-123456789012"
+    )
     assert response.status_code == 404

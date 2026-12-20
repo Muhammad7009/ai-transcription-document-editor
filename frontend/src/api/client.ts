@@ -195,6 +195,12 @@ export function put<T>(
 ): Promise<T> {
   return request<T>(path, { ...options, method: "PUT", body });
 }
+export function del<T = void>(
+  path: string,
+  options?: RequestOptions,
+): Promise<T> {
+  return request<T>(path, { ...options, method: "DELETE" });
+}
 // ---------------------------------------------------------------------------
 // Binary download helper (for exports — PDF/DOCX/TXT files)
 // ---------------------------------------------------------------------------

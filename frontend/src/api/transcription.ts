@@ -59,3 +59,6 @@ export function listJobs(): Promise<TranscriptionJob[]> {
 export function getTranscript(jobId: string): Promise<TranscriptResponse> {
   return get<TranscriptResponse>(`/transcriptions/${jobId}/transcript`);
 }
+export function deleteJob(jobId: string): Promise<void> {
+  return del(`/transcriptions/${jobId}`);
+}

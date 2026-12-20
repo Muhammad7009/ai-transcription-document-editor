@@ -19,6 +19,11 @@ import shutil
 import tempfile
 import uuid
 from pathlib import Path
+import logging
+
+
+
+
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
@@ -38,7 +43,7 @@ from app.services.audio_service import (
     normalize_to_wav,
     probe,
 )
-
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/transcriptions", tags=["transcriptions"])
 
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
@@ -235,3 +240,68 @@ def get_transcript(
         full_text=transcript.full_text,
         segments=transcript.segments,  # sorted by segment_index via ORM order_by
     )
+@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    """Delete a job and all dependent data.
+
+    Cascades via the DB's ON DELETE CASCADE chain:
+      transcription_jobs → transcripts → transcript_segments
+                                      → documents → exported_files
+
+    Files (the audio file and any generated exports) are unlinked
+    after the DB commit — a rollback must not leave rows pointing at
+    deleted files.
+
+    Deletion is allowed in any status, including 'transcribing'. If a
+    worker is mid-job for this row, its final status update will fail
+    (the row is gone), the worker exits, and --restart=on-failure
+    brings it back to poll the next job. The end state is correct:
+    the job is gone.
+    """
+    from pathlib import Path as _Path
+    from sqlalchemy import select as _select
+
+    from app.core.config import get_settings
+    from app.models import Document, ExportedFile, Transcript
+
+    job = db.get(TranscriptionJob, job_id)
+    if job is None or job.user_id != current_user.id:
+        # Do not distinguish "not found" from "not yours".
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Job not found",
+        )
+
+    settings = get_settings()
+    files_to_delete: list[_Path] = []
+
+    # 1. Audio file (path is stored relative to upload_dir on the job row)
+    if job.audio_path:
+        files_to_delete.append(_Path(settings.upload_dir) / job.audio_path)
+
+    # 2. Export files — query via joins; do NOT load ORM objects into
+    # the session (avoids SQLAlchemy cascade surprises with passive_deletes)
+    export_rows = db.execute(
+        _select(ExportedFile.file_path)
+        .join(Document, Document.id == ExportedFile.document_id)
+        .join(Transcript, Transcript.id == Document.transcript_id)
+        .where(Transcript.job_id == job.id)
+    ).all()
+    for (file_path,) in export_rows:
+        if file_path:
+            files_to_delete.append(_Path(settings.export_dir) / file_path)
+
+    # 3. Single DELETE — DB cascades transcript, segments, document, exports
+    db.delete(job)
+    db.commit()
+
+    # 4. Best-effort file cleanup (post-commit)
+    for p in files_to_delete:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("failed to delete file %s: %s", p, exc)

@@ -2,7 +2,7 @@
  * Transcription API client.
  */
 
-import { get, postFormData } from "./client";
+import { get, postFormData ,del} from "./client";
 
 export type JobStatus = "queued" | "transcribing" | "completed" | "failed";
 

@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { listJobs, type TranscriptionJob } from "../api/transcription";
+import {
+  deleteJob,
+  listJobs,
+  type TranscriptionJob,
+} from "../api/transcription";
 
 type State =
   | { kind: "loading" }
@@ -10,6 +14,8 @@ type State =
 
 export default function History() {
   const [state, setState] = useState<State>({ kind: "loading" });
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -28,6 +34,34 @@ export default function History() {
     };
   }, []);
 
+  async function handleDelete(job: TranscriptionJob) {
+    if (deletingId !== null) return;
+    const ok = window.confirm(
+      `Delete "${job.original_filename}"?\n\n` +
+        `This permanently removes the audio file, transcript, ` +
+        `editable document, and any exports.\n\n` +
+        `This cannot be undone.`,
+    );
+    if (!ok) return;
+
+    setDeletingId(job.id);
+    setDeleteError(null);
+    try {
+      await deleteJob(job.id);
+      if (state.kind === "loaded") {
+        setState({
+          kind: "loaded",
+          jobs: state.jobs.filter((j) => j.id !== job.id),
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setDeleteError(message);
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
   return (
     <main>
       <h1>History</h1>
@@ -38,6 +72,12 @@ export default function History() {
       {state.kind === "loading" && <p>Loading…</p>}
 
       {state.kind === "error" && <p className="error">{state.message}</p>}
+
+      {deleteError && (
+        <p className="error" style={{ marginTop: "0.5rem" }}>
+          Delete failed: {deleteError}
+        </p>
+      )}
 
       {state.kind === "loaded" && state.jobs.length === 0 && (
         <p style={{ marginTop: "1.5rem", color: "var(--color-muted)" }}>
@@ -65,37 +105,60 @@ export default function History() {
             </tr>
           </thead>
           <tbody>
-            {state.jobs.map((job) => (
-              <tr
-                key={job.id}
-                style={{ borderBottom: "1px solid var(--color-border)" }}
-              >
-                <td style={{ padding: "0.5rem" }}>{job.original_filename}</td>
-                <td style={{ padding: "0.5rem" }}>
-                  <StatusBadge status={job.status} />
-                </td>
-                <td style={{ padding: "0.5rem" }}>
-                  {job.language ?? "—"}
-                </td>
-                <td style={{ padding: "0.5rem" }}>
-                  {formatDate(job.created_at)}
-                </td>
-                <td style={{ padding: "0.5rem", textAlign: "right" }}>
-                  {job.status === "completed" ? (
-                    <Link to={`/transcripts/${job.id}`}>View</Link>
-                  ) : (
-                    <span
+            {state.jobs.map((job) => {
+              const isDeleting = deletingId === job.id;
+              const otherDeleting = deletingId !== null && !isDeleting;
+              return (
+                <tr
+                  key={job.id}
+                  style={{ borderBottom: "1px solid var(--color-border)" }}
+                >
+                  <td style={{ padding: "0.5rem" }}>{job.original_filename}</td>
+                  <td style={{ padding: "0.5rem" }}>
+                    <StatusBadge status={job.status} />
+                  </td>
+                  <td style={{ padding: "0.5rem" }}>
+                    {job.language ?? "—"}
+                  </td>
+                  <td style={{ padding: "0.5rem" }}>
+                    {formatDate(job.created_at)}
+                  </td>
+                  <td
+                    style={{
+                      padding: "0.5rem",
+                      textAlign: "right",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {job.status === "completed" ? (
+                      <Link
+                        to={`/transcripts/${job.id}`}
+                        style={{ marginRight: "0.75rem" }}
+                      >
+                        View
+                      </Link>
+                    ) : null}
+                    <button
+                      onClick={() => handleDelete(job)}
+                      disabled={deletingId !== null}
                       style={{
-                        color: "var(--color-muted)",
+                        padding: "0.25rem 0.75rem",
                         fontSize: "0.85rem",
+                        borderRadius: 4,
+                        border: "1px solid var(--color-border)",
+                        background: "transparent",
+                        color: "var(--color-error)",
+                        cursor:
+                          deletingId !== null ? "not-allowed" : "pointer",
+                        opacity: otherDeleting ? 0.5 : 1,
                       }}
                     >
-                      —
-                    </span>
-                  )}
-                </td>
-              </tr>
-            ))}
+                      {isDeleting ? "Deleting…" : "Delete"}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

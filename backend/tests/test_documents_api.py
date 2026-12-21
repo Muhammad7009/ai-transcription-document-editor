@@ -359,3 +359,92 @@ def test_update_document_rejects_empty_title(
         },
     )
     assert resp.status_code == 422
+# ----------------------------------------------------------------------
+# Rename (PATCH /documents/{id}) — Phase 9C-2
+# ----------------------------------------------------------------------
+
+def test_rename_document_updates_title_only(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """PATCH changes title; content_json and content_text are untouched."""
+    doc = _created_doc(authed_client, db_session, wav_file)
+    original_json = doc["content_json"]
+    original_text = doc["content_text"]
+
+    resp = authed_client.patch(
+        f"/documents/{doc['id']}",
+        json={"title": "Renamed Meeting"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["title"] == "Renamed Meeting"
+    assert body["content_json"] == original_json
+    assert body["content_text"] == original_text
+
+    # Persisted — GET returns the new title
+    get_resp = authed_client.get(f"/documents/{doc['id']}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["title"] == "Renamed Meeting"
+
+
+def test_rename_document_requires_auth(client: TestClient) -> None:
+    resp = client.patch(
+        "/documents/00000000-0000-0000-0000-000000000000",
+        json={"title": "x"},
+    )
+    assert resp.status_code == 401
+
+
+def test_rename_document_404_for_unknown(
+    authed_client: TestClient,
+) -> None:
+    resp = authed_client.patch(
+        "/documents/00000000-0000-0000-0000-000000000000",
+        json={"title": "Does Not Exist"},
+    )
+    assert resp.status_code == 404
+
+
+def test_rename_document_404_for_foreign(
+    authed_client: TestClient,
+    db_session,
+    client: TestClient,
+    wav_file: Path,
+) -> None:
+    """Another user cannot rename a document they don't own (404, not 403)."""
+    doc = _created_doc(authed_client, db_session, wav_file)
+
+    other = client.post(
+        "/auth/register",
+        json={"email": "rename-other@example.com", "password": "password1234"},
+    )
+    other_token = other.json()["access_token"]
+
+    resp = client.patch(
+        f"/documents/{doc['id']}",
+        json={"title": "Hijacked"},
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert resp.status_code == 404
+
+
+def test_rename_document_rejects_empty_title(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    resp = authed_client.patch(
+        f"/documents/{doc['id']}",
+        json={"title": ""},
+    )
+    assert resp.status_code == 422  # Pydantic min_length=1
+
+
+def test_rename_document_rejects_too_long_title(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    doc = _created_doc(authed_client, db_session, wav_file)
+    resp = authed_client.patch(
+        f"/documents/{doc['id']}",
+        json={"title": "x" * 256},
+    )
+    assert resp.status_code == 422  # Pydantic max_length=255

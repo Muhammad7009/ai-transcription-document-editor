@@ -21,12 +21,13 @@ from app.models import (
     TranscriptionJob,
     User,
 )
-from app.schemas.document import DocumentResponse, DocumentUpdate
+from app.schemas.document import DocumentResponse, DocumentRename, DocumentUpdate
 from app.services.document_service import (
     DocumentError,
     TranscriptNotFound,
     get_document_for_user,
     get_or_create_for_transcript,
+    rename_document,
     update_document,
 )
 
@@ -78,7 +79,30 @@ def update_document_endpoint(
             detail="Document not found",
         )
     return doc
-
+@router.patch(
+    "/documents/{document_id}",
+    response_model=DocumentResponse,
+)
+def rename_document_endpoint(
+    document_id: uuid.UUID,
+    payload: DocumentRename = Body(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DocumentResponse:
+    """Rename a document — title-only update."""
+    try:
+        doc = rename_document(
+            db,
+            current_user,
+            document_id,
+            title=payload.title,
+        )
+    except DocumentError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+    return doc
 
 @router.get(
     "/transcriptions/{job_id}/document",

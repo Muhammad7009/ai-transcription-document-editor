@@ -245,3 +245,23 @@ def update_document(
         len(content_text),
     )
     return doc
+def rename_document(
+    db: Session,
+    user: User,
+    document_id: uuid.UUID,
+    title: str,
+) -> Document:
+    """Update only a document's title. Ownership enforced.
+
+    Raises DocumentError if the document doesn't exist or isn't owned.
+    """
+    doc = get_document_for_user(db, user, document_id)
+    if doc is None:
+        raise DocumentError(f"document {document_id} not found")
+
+    doc.title = title
+    db.commit()
+    db.refresh(doc)
+
+    log.info("renamed document %s -> %r", doc.id, title)
+    return doc

@@ -53,4 +53,8 @@ class DocumentUpdate(BaseModel):
             raise ValueError("content_json.content must be an array")
 
         return v
+class DocumentRename(BaseModel):
+    """Request body for PATCH /documents/{id} — title-only rename."""
+
+    title: str = Field(min_length=1, max_length=255)
     

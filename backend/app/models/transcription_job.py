@@ -126,6 +126,14 @@ class TranscriptionJob(Base):
         .scalar_subquery()
     )
 
+    document_title: Mapped[str | None] = column_property(
+        select(Document.title)
+        .join(Transcript, Transcript.id == Document.transcript_id)
+        .where(Transcript.job_id == id)
+        .limit(1)
+        .scalar_subquery()
+    )
+
     transcript: Mapped["Transcript | None"] = relationship(  # noqa: F821
         back_populates="job",
         cascade="all, delete-orphan",

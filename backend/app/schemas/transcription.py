@@ -23,7 +23,8 @@ class TranscriptionJobResponse(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
-    document_id: uuid.UUID | None = None  # ← new
+    document_id: uuid.UUID | None = None
+    document_title: str | None = None  
 
 
 class TranscriptionJobDetail(TranscriptionJobResponse):

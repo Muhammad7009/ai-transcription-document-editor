@@ -526,3 +526,119 @@ def test_job_response_document_id_populated_after_document_created(
     list_resp = authed_client.get("/transcriptions")
     assert list_resp.status_code == 200
     assert list_resp.json()[0]["document_id"] == doc_id
+def test_job_response_document_title_is_none_without_document(
+    authed_client: TestClient, wav_file: Path
+) -> None:
+    """A fresh job has no document — document_title is None."""
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert upload.status_code == 201
+    assert upload.json()["document_title"] is None
+
+    job_id = upload.json()["id"]
+    get_resp = authed_client.get(f"/transcriptions/{job_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["document_title"] is None
+
+
+def test_job_response_document_title_populated_after_document_created(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """After a document exists, document_title reflects its title."""
+    from app.models import (
+        JobStatus,
+        Transcript,
+        TranscriptSegment,
+        TranscriptionJob,
+    )
+
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = uuid.UUID(upload.json()["id"])
+
+    job = db_session.get(TranscriptionJob, job_id)
+    job.status = JobStatus.COMPLETED
+    job.language = "en"
+    db_session.commit()
+
+    transcript = Transcript(
+        job_id=job.id, user_id=job.user_id,
+        language="en", full_text="Hello.",
+    )
+    db_session.add(transcript)
+    db_session.commit()
+    db_session.refresh(transcript)
+
+    db_session.add(TranscriptSegment(
+        transcript_id=transcript.id, segment_index=0,
+        start_ms=0, end_ms=1000, text="Hello.", speaker_label=None,
+    ))
+    db_session.commit()
+
+    # Creating a document auto-derives a title from the filename ("test")
+    doc_resp = authed_client.get(f"/transcriptions/{job_id}/document")
+    assert doc_resp.status_code == 200
+    expected_title = doc_resp.json()["title"]
+    assert expected_title  # sanity
+
+    get_resp = authed_client.get(f"/transcriptions/{job_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["document_title"] == expected_title
+
+    list_resp = authed_client.get("/transcriptions")
+    assert list_resp.status_code == 200
+    assert list_resp.json()[0]["document_title"] == expected_title
+
+
+def test_job_response_document_title_reflects_rename(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """After PATCH /documents/{id}, document_title in job response updates."""
+    from app.models import (
+        JobStatus,
+        Transcript,
+        TranscriptSegment,
+        TranscriptionJob,
+    )
+
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = uuid.UUID(upload.json()["id"])
+
+    job = db_session.get(TranscriptionJob, job_id)
+    job.status = JobStatus.COMPLETED
+    job.language = "en"
+    db_session.commit()
+
+    transcript = Transcript(
+        job_id=job.id, user_id=job.user_id,
+        language="en", full_text="Hello.",
+    )
+    db_session.add(transcript)
+    db_session.commit()
+    db_session.refresh(transcript)
+    db_session.add(TranscriptSegment(
+        transcript_id=transcript.id, segment_index=0,
+        start_ms=0, end_ms=1000, text="Hello.", speaker_label=None,
+    ))
+    db_session.commit()
+
+    doc_resp = authed_client.get(f"/transcriptions/{job_id}/document")
+    doc_id = doc_resp.json()["id"]
+
+    # Rename via PATCH
+    patch_resp = authed_client.patch(
+        f"/documents/{doc_id}", json={"title": "Renamed Title"}
+    )
+    assert patch_resp.status_code == 200
+
+    # Job response reflects the new title
+    get_resp = authed_client.get(f"/transcriptions/{job_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["document_title"] == "Renamed Title"

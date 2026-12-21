@@ -447,3 +447,82 @@ def test_delete_unknown_job_404(authed_client: TestClient) -> None:
         "/transcriptions/12345678-1234-1234-1234-123456789012"
     )
     assert response.status_code == 404
+# ----------------------------------------------------------------------
+# document_id on job responses (Phase 9C-1)
+# ----------------------------------------------------------------------
+
+def test_job_response_document_id_is_none_without_document(
+    authed_client: TestClient, wav_file: Path
+) -> None:
+    """A fresh job has no document yet — document_id is None."""
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    assert upload.status_code == 201
+    job_id = upload.json()["id"]
+
+    # Upload response itself
+    assert upload.json()["document_id"] is None
+
+    # get_job
+    get_resp = authed_client.get(f"/transcriptions/{job_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["document_id"] is None
+
+    # list_jobs
+    list_resp = authed_client.get("/transcriptions")
+    assert list_resp.status_code == 200
+    assert list_resp.json()[0]["document_id"] is None
+
+
+def test_job_response_document_id_populated_after_document_created(
+    authed_client: TestClient, db_session, wav_file: Path
+) -> None:
+    """After a document is opened/created, document_id appears in job responses."""
+    from app.models import (
+        JobStatus,
+        Transcript,
+        TranscriptSegment,
+        TranscriptionJob,
+    )
+
+    upload = authed_client.post(
+        "/transcriptions/upload",
+        files={"file": ("test.wav", wav_file.read_bytes(), "audio/wav")},
+    )
+    job_id = uuid.UUID(upload.json()["id"])
+
+    job = db_session.get(TranscriptionJob, job_id)
+    job.status = JobStatus.COMPLETED
+    job.language = "en"
+    db_session.commit()
+
+    transcript = Transcript(
+        job_id=job.id, user_id=job.user_id,
+        language="en", full_text="Hello.",
+    )
+    db_session.add(transcript)
+    db_session.commit()
+    db_session.refresh(transcript)
+
+    db_session.add(TranscriptSegment(
+        transcript_id=transcript.id, segment_index=0,
+        start_ms=0, end_ms=1000, text="Hello.", speaker_label=None,
+    ))
+    db_session.commit()
+
+    # Open the document (creates it via projection)
+    doc_resp = authed_client.get(f"/transcriptions/{job_id}/document")
+    assert doc_resp.status_code == 200
+    doc_id = doc_resp.json()["id"]
+
+    # get_job now includes document_id
+    get_resp = authed_client.get(f"/transcriptions/{job_id}")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["document_id"] == doc_id
+
+    # list_jobs also includes it
+    list_resp = authed_client.get("/transcriptions")
+    assert list_resp.status_code == 200
+    assert list_resp.json()[0]["document_id"] == doc_id

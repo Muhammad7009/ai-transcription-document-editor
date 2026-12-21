@@ -13,6 +13,7 @@ import enum
 import uuid
 from datetime import datetime
 
+
 from sqlalchemy import (
     DateTime,
     Enum,
@@ -21,11 +22,19 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    select,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import (
+    Mapped,
+    column_property,
+    mapped_column,
+    relationship,
+)
 
 from app.db.base import Base
 from app.db.types import UUIDBinary
+from app.models.document import Document
+from app.models.transcript import Transcript
 
 
 class JobStatus(str, enum.Enum):
@@ -108,6 +117,13 @@ class TranscriptionJob(Base):
     )
     finished_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, default=None
+    )
+    document_id: Mapped[uuid.UUID | None] = column_property(
+        select(Document.id)
+        .join(Transcript, Transcript.id == Document.transcript_id)
+        .where(Transcript.job_id == id)
+        .limit(1)
+        .scalar_subquery()
     )
 
     transcript: Mapped["Transcript | None"] = relationship(  # noqa: F821

@@ -64,6 +64,16 @@ class Worker:
         self.db = db
         self.poll_interval = poll_interval
         self._running = True
+    def _rollback_safe(self) -> None:
+        """Rollback the current transaction, swallowing any error.
+
+        Used in error handlers where a secondary failure (rollback on a
+        dead connection) must not mask the original error.
+        """
+        try:
+            self.db.rollback()
+        except Exception:
+            pass
 
     def stop(self, signum: int, frame: object) -> None:  # noqa: ARG002
         log.info("received signal %s, stopping after current job", signum)
@@ -71,11 +81,92 @@ class Worker:
 
     # ------------------------------------------------------------------
     # Main loop
-    # -------------    
+    # ------------- 
+        # ------------------------------------------------------------------
+    # Boot-time recovery
+    # ------------------------------------------------------------------
+
+    def _recover_stale_jobs(self) -> None:
+        """Recover jobs left in 'transcribing' from a prior crash.
+
+        A job is stuck in 'transcribing' if the worker was killed
+        (SIGKILL, power loss, or OperationalError mid-persist) after
+        claiming it. Only one worker runs, so any such job at boot is
+        by definition orphaned.
+
+        Recovery decision per stale job:
+          - Transcript row exists → transcription finished but the
+            status update was lost. Mark completed.
+          - No transcript → nothing persisted. Requeue for retry.
+
+        Retries DB access until available (mirrors the claim retry loop).
+        """
+        while self._running:
+            try:
+                stale_jobs = self.db.execute(
+                    select(TranscriptionJob).where(
+                        TranscriptionJob.status == JobStatus.TRANSCRIBING
+                    )
+                ).scalars().all()
+                break
+            except OperationalError as exc:
+                log.warning(
+                    "DB unavailable during boot sweep; retrying in %.1fs: %s",
+                    self.poll_interval,
+                    exc,
+                )
+                self._rollback_safe()
+                time.sleep(self.poll_interval)
+        else:
+            return  # _running became False during retry
+
+        if not stale_jobs:
+            log.info("boot sweep: no stale jobs to recover")
+            return
+
+        recovered_completed = 0
+        recovered_requeued = 0
+
+        try:
+            for job in stale_jobs:
+                transcript = self.db.execute(
+                    select(Transcript).where(Transcript.job_id == job.id)
+                ).scalar_one_or_none()
+
+                if transcript is not None:
+                    job.status = JobStatus.COMPLETED
+                    job.finished_at = _utcnow_naive()
+                    recovered_completed += 1
+                    log.info(
+                        "boot sweep: job %s marked completed (transcript exists)",
+                        job.id,
+                    )
+                else:
+                    job.status = JobStatus.QUEUED
+                    job.started_at = None
+                    recovered_requeued += 1
+                    log.info(
+                        "boot sweep: job %s requeued (no transcript)",
+                        job.id,
+                    )
+
+            self.db.commit()
+            log.warning(
+                "boot sweep: recovered %d stale job(s) "
+                "(%d completed, %d requeued)",
+                recovered_completed + recovered_requeued,
+                recovered_completed,
+                recovered_requeued,
+            )
+        except OperationalError as exc:
+            log.error("boot sweep: DB error: %s", exc)
+            self._rollback_safe()   
     def run_forever(self) -> None:
         log.info(
             "worker starting (poll_interval=%.1fs)", self.poll_interval
         )
+        self._recover_stale_jobs()
+
         while self._running:
             try:
                 claimed = self._claim_next_job()
@@ -86,10 +177,7 @@ class Worker:
                     self.poll_interval,
                     exc,
                 )
-                try:
-                    self.db.rollback()
-                except Exception:
-                    pass
+                self._rollback_safe()
                 time.sleep(self.poll_interval)
                 continue
 
@@ -97,10 +185,19 @@ class Worker:
                 time.sleep(self.poll_interval)
                 continue
 
-            self._process_job(claimed)
+            try:
+                self._process_job(claimed)
+            except OperationalError:
+                # DB dropped mid-job. Worker exits → Podman restarts it
+                # → boot sweep on next start recovers the stuck job.
+                log.warning(
+                    "DB unavailable while processing job %s; worker will restart",
+                    claimed.id,
+                )
+                self._rollback_safe()
+                raise
 
         log.info("worker stopped cleanly")
-
     # ------------------------------------------------------------------
     # Claiming
     # ------------------------------------------------------------------
@@ -173,7 +270,19 @@ class Worker:
                 )
                 diar_segments = None
 
-        self._persist_result(job, result, diar_segments)
+        try:
+            self._persist_result(job, result, diar_segments)
+        except OperationalError:
+            # DB unavailable mid-persist — leave the job in 'transcribing';
+            # the boot sweep at next restart will requeue it.
+            self._rollback_safe()
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.exception(
+                "unexpected error persisting job %s", job.id
+            )
+            self._rollback_safe()
+            self._fail_job(job, f"persist error: {exc}")
     def _persist_result(
         self,
         job: TranscriptionJob,

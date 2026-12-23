@@ -2,7 +2,7 @@
  * Document API client.
  */
 
-import { get, put } from "./client";
+import { get, put ,del,patch} from "./client";
 
 export interface DocumentResponse {
   id: string;
@@ -33,4 +33,12 @@ export function saveDocument(
   payload: DocumentUpdatePayload,
 ): Promise<DocumentResponse> {
   return put<DocumentResponse>(`/documents/${documentId}`, payload);
+}
+
+
+export function renameDocument(
+  documentId: string,
+  title: string,
+): Promise<DocumentResponse> {
+  return patch<DocumentResponse>(`/documents/${documentId}`, { title });
 }

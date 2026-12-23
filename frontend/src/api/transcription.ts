@@ -2,7 +2,7 @@
  * Transcription API client.
  */
 
-import { get, postFormData ,del} from "./client";
+import { get, postFormData ,del,patch} from "./client";
 
 export type JobStatus = "queued" | "transcribing" | "completed" | "failed";
 
@@ -17,6 +17,8 @@ export interface TranscriptionJob {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  document_id: string | null;       // ← new
+  document_title: string | null;    // ← new
 }
 
 export function uploadAudio(

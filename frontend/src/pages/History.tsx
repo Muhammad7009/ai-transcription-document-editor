@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { renameDocument } from "../api/document";
 import {
   deleteJob,
   listJobs,
@@ -15,7 +16,12 @@ type State =
 export default function History() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const anyBusy = deletingId !== null || renamingId !== null;
 
   useEffect(() => {
     let cancelled = false;
@@ -35,9 +41,9 @@ export default function History() {
   }, []);
 
   async function handleDelete(job: TranscriptionJob) {
-    if (deletingId !== null) return;
+    if (anyBusy) return;
     const ok = window.confirm(
-      `Delete "${job.original_filename}"?\n\n` +
+      `Delete "${job.document_title ?? job.original_filename}"?\n\n` +
         `This permanently removes the audio file, transcript, ` +
         `editable document, and any exports.\n\n` +
         `This cannot be undone.`,
@@ -45,20 +51,68 @@ export default function History() {
     if (!ok) return;
 
     setDeletingId(job.id);
-    setDeleteError(null);
+    setActionError(null);
     try {
       await deleteJob(job.id);
-      if (state.kind === "loaded") {
-        setState({
-          kind: "loaded",
-          jobs: state.jobs.filter((j) => j.id !== job.id),
-        });
-      }
+      setState((prev) =>
+        prev.kind === "loaded"
+          ? {
+              kind: "loaded",
+              jobs: prev.jobs.filter((j) => j.id !== job.id),
+            }
+          : prev,
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setDeleteError(message);
+      setActionError(`Delete failed: ${message}`);
     } finally {
       setDeletingId(null);
+    }
+  }
+
+  function startRename(job: TranscriptionJob) {
+    if (anyBusy || !job.document_id) return;
+    setRenamingId(job.id);
+    setRenameDraft(job.document_title ?? job.original_filename);
+    setActionError(null);
+  }
+
+  function cancelRename() {
+    setRenamingId(null);
+    setRenameDraft("");
+    setActionError(null);
+  }
+
+  async function saveRename(job: TranscriptionJob) {
+    if (!job.document_id || renameSaving) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setActionError("Rename failed: title cannot be empty");
+      return;
+    }
+    setRenameSaving(true);
+    setActionError(null);
+    try {
+      const updated = await renameDocument(job.document_id, trimmed);
+      setState((prev) =>
+        prev.kind === "loaded"
+          ? {
+              kind: "loaded",
+              jobs: prev.jobs.map((j) =>
+                j.id === job.id
+                  ? { ...j, document_title: updated.title }
+                  : j,
+              ),
+            }
+          : prev,
+      );
+      setRenamingId(null);
+      setRenameDraft("");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setActionError(`Rename failed: ${message}`);
+    } finally {
+      setRenameSaving(false);
     }
   }
 
@@ -73,9 +127,9 @@ export default function History() {
 
       {state.kind === "error" && <p className="error">{state.message}</p>}
 
-      {deleteError && (
+      {actionError && (
         <p className="error" style={{ marginTop: "0.5rem" }}>
-          Delete failed: {deleteError}
+          {actionError}
         </p>
       )}
 
@@ -99,21 +153,123 @@ export default function History() {
             <tr style={{ borderBottom: "1px solid var(--color-border)" }}>
               <th style={{ textAlign: "left", padding: "0.5rem" }}>File</th>
               <th style={{ textAlign: "left", padding: "0.5rem" }}>Status</th>
-              <th style={{ textAlign: "left", padding: "0.5rem" }}>Language</th>
-              <th style={{ textAlign: "left", padding: "0.5rem" }}>Created</th>
+              <th style={{ textAlign: "left", padding: "0.5rem" }}>
+                Language
+              </th>
+              <th style={{ textAlign: "left", padding: "0.5rem" }}>
+                Created
+              </th>
               <th style={{ padding: "0.5rem" }} />
             </tr>
           </thead>
           <tbody>
             {state.jobs.map((job) => {
               const isDeleting = deletingId === job.id;
-              const otherDeleting = deletingId !== null && !isDeleting;
+              const isRenaming = renamingId === job.id;
               return (
                 <tr
                   key={job.id}
                   style={{ borderBottom: "1px solid var(--color-border)" }}
                 >
-                  <td style={{ padding: "0.5rem" }}>{job.original_filename}</td>
+                  <td style={{ padding: "0.5rem" }}>
+                    {isRenaming ? (
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "0.5rem",
+                          alignItems: "center",
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          maxLength={255}
+                          autoFocus
+                          disabled={renameSaving}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") saveRename(job);
+                            if (e.key === "Escape") cancelRename();
+                          }}
+                          style={{
+                            padding: "0.25rem 0.5rem",
+                            fontSize: "0.9rem",
+                            border: "1px solid var(--color-border)",
+                            borderRadius: 4,
+                            background: "var(--color-bg)",
+                            color: "var(--color-fg)",
+                            minWidth: "14rem",
+                          }}
+                        />
+                        <button
+                          onClick={() => saveRename(job)}
+                          disabled={renameSaving}
+                          style={{
+                            padding: "0.25rem 0.75rem",
+                            fontSize: "0.85rem",
+                            borderRadius: 4,
+                            border: "1px solid var(--color-border)",
+                            background: "var(--color-fg)",
+                            color: "var(--color-bg)",
+                            cursor: renameSaving
+                              ? "not-allowed"
+                              : "pointer",
+                            opacity: renameSaving ? 0.5 : 1,
+                          }}
+                        >
+                          {renameSaving ? "Saving…" : "Save"}
+                        </button>
+                        <button
+                          onClick={cancelRename}
+                          disabled={renameSaving}
+                          style={{
+                            padding: "0.25rem 0.75rem",
+                            fontSize: "0.85rem",
+                            borderRadius: 4,
+                            border: "1px solid var(--color-border)",
+                            background: "transparent",
+                            color: "var(--color-fg)",
+                            cursor: renameSaving
+                              ? "not-allowed"
+                              : "pointer",
+                            opacity: renameSaving ? 0.5 : 1,
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                        }}
+                      >
+                        <span>
+                          {job.document_title ?? job.original_filename}
+                        </span>
+                        {job.document_id && (
+                          <button
+                            onClick={() => startRename(job)}
+                            disabled={anyBusy}
+                            style={{
+                              padding: "0.15rem 0.5rem",
+                              fontSize: "0.75rem",
+                              borderRadius: 4,
+                              border: "1px solid var(--color-border)",
+                              background: "transparent",
+                              color: "var(--color-muted)",
+                              cursor: anyBusy ? "not-allowed" : "pointer",
+                              opacity: anyBusy ? 0.5 : 1,
+                            }}
+                          >
+                            Rename
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
                   <td style={{ padding: "0.5rem" }}>
                     <StatusBadge status={job.status} />
                   </td>
@@ -140,7 +296,7 @@ export default function History() {
                     ) : null}
                     <button
                       onClick={() => handleDelete(job)}
-                      disabled={deletingId !== null}
+                      disabled={anyBusy}
                       style={{
                         padding: "0.25rem 0.75rem",
                         fontSize: "0.85rem",
@@ -148,9 +304,8 @@ export default function History() {
                         border: "1px solid var(--color-border)",
                         background: "transparent",
                         color: "var(--color-error)",
-                        cursor:
-                          deletingId !== null ? "not-allowed" : "pointer",
-                        opacity: otherDeleting ? 0.5 : 1,
+                        cursor: anyBusy ? "not-allowed" : "pointer",
+                        opacity: anyBusy && !isDeleting ? 0.5 : 1,
                       }}
                     >
                       {isDeleting ? "Deleting…" : "Delete"}

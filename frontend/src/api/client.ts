@@ -195,6 +195,13 @@ export function put<T>(
 ): Promise<T> {
   return request<T>(path, { ...options, method: "PUT", body });
 }
+export function patch<T>(
+  path: string,
+  body?: unknown,
+  options?: RequestOptions,
+): Promise<T> {
+  return request<T>(path, { ...options, method: "PATCH", body });
+}
 export function del<T = void>(
   path: string,
   options?: RequestOptions,

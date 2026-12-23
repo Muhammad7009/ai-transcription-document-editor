@@ -203,3 +203,158 @@ def test_match_speaker_no_overlap_returns_none() -> None:
 
     diar = [DiarizationSegment(start_ms=0, end_ms=500, speaker="A")]
     assert _match_speaker(2000, 3000, diar) is None
+# ----------------------------------------------------------------------
+# Boot sweep: recover stuck jobs (reaper, 09f666b)
+# ----------------------------------------------------------------------
+
+def _make_stale_job(db: Session, user: User) -> TranscriptionJob:
+    """Create a job stuck in TRANSCRIBING with started_at set."""
+    from app.worker import _utcnow_naive
+
+    job = _make_job(db, user, status=JobStatus.TRANSCRIBING)
+    job.started_at = _utcnow_naive()
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def test_recover_stale_jobs_requeues_without_transcript(
+    db_session: Session,
+) -> None:
+    """TRANSCRIBING job with no transcript → requeued, started_at cleared."""
+    user = _make_user(db_session)
+    job = _make_stale_job(db_session, user)
+
+    w = Worker(db_session, poll_interval=0.1)
+    w._recover_stale_jobs()
+
+    db_session.refresh(job)
+    assert job.status == JobStatus.QUEUED
+    assert job.started_at is None
+
+
+def test_recover_stale_jobs_completes_with_transcript(
+    db_session: Session,
+) -> None:
+    """TRANSCRIBING job + transcript → marked completed, finished_at set.
+
+    Defensive branch: a future change could split persist into two
+    commits; if that happens, this branch prevents a duplicate
+    transcript from being generated on retry.
+    """
+    user = _make_user(db_session)
+    job = _make_stale_job(db_session, user)
+
+    db_session.add(
+        Transcript(
+            job_id=job.id,
+            user_id=job.user_id,
+            language="en",
+            full_text="hello",
+        )
+    )
+    db_session.commit()
+
+    w = Worker(db_session, poll_interval=0.1)
+    w._recover_stale_jobs()
+
+    db_session.refresh(job)
+    assert job.status == JobStatus.COMPLETED
+    assert job.finished_at is not None
+
+
+def test_recover_stale_jobs_noop_when_none(db_session: Session) -> None:
+    """No stale jobs → sweep is a no-op."""
+    user = _make_user(db_session)
+    queued = _make_job(db_session, user, status=JobStatus.QUEUED)
+
+    w = Worker(db_session, poll_interval=0.1)
+    w._recover_stale_jobs()
+
+    db_session.refresh(queued)
+    assert queued.status == JobStatus.QUEUED
+
+
+def test_recover_stale_jobs_leaves_other_statuses(
+    db_session: Session,
+) -> None:
+    """Only TRANSCRIBING jobs are touched; other statuses unaffected."""
+    user = _make_user(db_session)
+    queued = _make_job(db_session, user, status=JobStatus.QUEUED)
+    completed = _make_job(db_session, user, status=JobStatus.COMPLETED)
+    failed = _make_job(db_session, user, status=JobStatus.FAILED)
+
+    w = Worker(db_session, poll_interval=0.1)
+    w._recover_stale_jobs()
+
+    db_session.refresh(queued)
+    db_session.refresh(completed)
+    db_session.refresh(failed)
+    assert queued.status == JobStatus.QUEUED
+    assert completed.status == JobStatus.COMPLETED
+    assert failed.status == JobStatus.FAILED
+
+
+# ----------------------------------------------------------------------
+# _process_job: persist failures
+# ----------------------------------------------------------------------
+
+def _fake_transcribe_ok(audio_path, language_hint=None):
+    """Stub transcribe_audio returning an empty successful result.
+
+    Avoids invoking real faster-whisper during these tests.
+    """
+    from app.services.transcription_service import TranscriptResult
+
+    return TranscriptResult(language="en", full_text="hi", segments=[])
+
+
+def test_process_job_marks_failed_on_persist_error(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-DB exception during _persist_result → job marked failed."""
+    user = _make_user(db_session)
+    job = _make_job(db_session, user, status=JobStatus.TRANSCRIBING)
+
+    monkeypatch.setattr(
+        "app.worker.transcribe_audio", _fake_transcribe_ok
+    )
+
+    def boom(*args, **kwargs):
+        raise ValueError("simulated persist failure")
+
+    w = Worker(db_session, poll_interval=0.1)
+    monkeypatch.setattr(w, "_persist_result", boom)
+
+    w._process_job(job)
+
+    db_session.refresh(job)
+    assert job.status == JobStatus.FAILED
+    assert job.error_message is not None
+    assert "persist error" in job.error_message
+    assert "simulated persist failure" in job.error_message
+
+
+def test_process_job_propagates_operational_error_on_persist(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OperationalError during persist → re-raised so worker restarts."""
+    from sqlalchemy.exc import OperationalError
+
+    user = _make_user(db_session)
+    job = _make_job(db_session, user, status=JobStatus.TRANSCRIBING)
+
+    monkeypatch.setattr(
+        "app.worker.transcribe_audio", _fake_transcribe_ok
+    )
+
+    def boom(*args, **kwargs):
+        raise OperationalError(
+            "simulated", None, Exception("simulated DB down")
+        )
+
+    w = Worker(db_session, poll_interval=0.1)
+    monkeypatch.setattr(w, "_persist_result", boom)
+
+    with pytest.raises(OperationalError):
+        w._process_job(job)

@@ -52,3 +52,25 @@ def _truncate(session: Session) -> None:
     session.execute(delete(RefreshToken))
     session.execute(delete(User))
     session.commit()
+def pytest_sessionfinish(session, exitstatus) -> None:
+    """Truncate user-scoped tables after the entire session ends.
+
+    Ensures the DB is left clean even when a run is interrupted
+    (Ctrl+C) — clean_db's per-test teardown does not run for the
+    test that was executing when the interrupt arrived, leaving a
+    user row behind that trips up the next pytest invocation with
+    "Email already registered" / FK-on-user_id errors.
+
+    pytest calls this hook on normal exit AND on KeyboardInterrupt.
+    """
+    from app.db.session import SessionLocal as _SessionLocal
+
+    try:
+        db = _SessionLocal()
+        try:
+            _truncate(db)
+        finally:
+            db.close()
+    except Exception:
+        # Best-effort: session is exiting, don't mask the real result.
+        pass

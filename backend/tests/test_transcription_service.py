@@ -87,4 +87,72 @@ def test_transcribe_silent_audio(silent_audio: Path) -> None:
     if result.segments:
         assert result.full_text
     else:
-        assert result.full_text == ""
+        assert result.full_text == ""# ----------------------------------------------------------------------
+# Segment merging (post-processing)
+# ----------------------------------------------------------------------
+
+def test_merge_joins_adjacent_short_segments(monkeypatch) -> None:
+    from app.services.transcription_service import (
+        SegmentResult,
+        _merge_segments,
+    )
+
+    monkeypatch.setenv("TRANSCRIPTION_MAX_SEGMENT_SECONDS", "15")
+    monkeypatch.setenv("TRANSCRIPTION_MAX_SEGMENT_GAP_MS", "1500")
+
+    segs = [
+        SegmentResult(0, 5000, "one", 0.9),
+        SegmentResult(5200, 10000, "two", 0.8),
+        SegmentResult(10200, 15000, "three", 0.7),
+    ]
+    out = _merge_segments(segs)
+
+    assert len(out) == 1
+    assert out[0].start_ms == 0
+    assert out[0].end_ms == 15000
+    assert out[0].text == "one two three"
+    assert out[0].confidence is not None
+
+
+def test_merge_respects_gap(monkeypatch) -> None:
+    from app.services.transcription_service import (
+        SegmentResult,
+        _merge_segments,
+    )
+
+    monkeypatch.setenv("TRANSCRIPTION_MAX_SEGMENT_SECONDS", "30")
+    monkeypatch.setenv("TRANSCRIPTION_MAX_SEGMENT_GAP_MS", "1000")
+
+    segs = [
+        SegmentResult(0, 5000, "one", None),
+        SegmentResult(8000, 12000, "two", None),  # 3 s gap > 1 s
+    ]
+    out = _merge_segments(segs)
+    assert len(out) == 2
+
+
+def test_merge_respects_max_span(monkeypatch) -> None:
+    from app.services.transcription_service import (
+        SegmentResult,
+        _merge_segments,
+    )
+
+    monkeypatch.setenv("TRANSCRIPTION_MAX_SEGMENT_SECONDS", "10")
+    monkeypatch.setenv("TRANSCRIPTION_MAX_SEGMENT_GAP_MS", "1500")
+
+    segs = [
+        SegmentResult(0, 6000, "one", None),
+        SegmentResult(6500, 11000, "two", None),    # 11 s span > 10 s -> split
+        SegmentResult(11500, 16000, "three", None),  # 9.5 s from 6.5 -> merges with two
+    ]
+    out = _merge_segments(segs)
+
+    assert len(out) == 2
+    assert out[0].text == "one"
+    assert out[1].text == "two three"
+
+
+def test_merge_empty() -> None:
+    from app.services.transcription_service import _merge_segments
+
+    assert _merge_segments([]) == []

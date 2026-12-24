@@ -66,6 +66,109 @@ def _device() -> str:
 
 def _compute_type() -> str:
     return os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
+# ----------------------------------------------------------------------
+# Segment post-processing
+# ----------------------------------------------------------------------
+# Whisper emits one segment per sentence/pause — typically 3–8 s. There
+# is no faster-whisper option to control segment length (see
+# SYSTRAN/faster-whisper#452). To get longer paragraph-style segments,
+# adjacent short segments are merged here, capped by a span ceiling.
+
+def _segment_max_ms() -> int:
+    """Ceiling for a merged segment's span, in milliseconds.
+
+    Override with TRANSCRIPTION_MAX_SEGMENT_SECONDS (default 15).
+    """
+    try:
+        seconds = float(
+            os.environ.get("TRANSCRIPTION_MAX_SEGMENT_SECONDS", "15")
+        )
+    except ValueError:
+        seconds = 15.0
+    return max(1000, int(seconds * 1000))
+
+
+def _segment_max_gap_ms() -> int:
+    """Largest silence gap (ms) that still allows merging.
+
+    Override with TRANSCRIPTION_MAX_SEGMENT_GAP_MS (default 1500).
+    A longer pause means the two segments are separate utterances —
+    merging across it would produce a paragraph spanning dead air.
+    """
+    try:
+        gap = int(os.environ.get("TRANSCRIPTION_MAX_SEGMENT_GAP_MS", "1500"))
+    except ValueError:
+        gap = 1500
+    return max(0, gap)
+
+
+def _merge_segments(segments: list[SegmentResult]) -> list[SegmentResult]:
+    """Merge adjacent short segments up to the configured span ceiling.
+
+    Two consecutive segments are merged while:
+      * the gap between them is at most _segment_max_gap_ms(), and
+      * the combined span (first.start_ms → last.end_ms) stays within
+        _segment_max_ms().
+
+    Merged confidence is the duration-weighted mean of the members'
+    confidences (None if none of the members had one).
+    """
+    if not segments:
+        return segments
+
+    max_duration = _segment_max_ms()
+    max_gap = _segment_max_gap_ms()
+
+    merged: list[SegmentResult] = []
+
+    cur_start = segments[0].start_ms
+    cur_end = segments[0].end_ms
+    cur_text = segments[0].text
+    cur_conf_weighted = 0.0
+    cur_conf_duration = 0
+    if segments[0].confidence is not None:
+        dur = max(0, cur_end - cur_start)
+        cur_conf_weighted = segments[0].confidence * dur
+        cur_conf_duration = dur
+
+    def _flush() -> None:
+        conf: float | None = None
+        if cur_conf_duration > 0:
+            conf = cur_conf_weighted / cur_conf_duration
+        merged.append(
+            SegmentResult(
+                start_ms=cur_start,
+                end_ms=cur_end,
+                text=cur_text,
+                confidence=conf,
+            )
+        )
+
+    for seg in segments[1:]:
+        gap = seg.start_ms - cur_end
+        combined_span = seg.end_ms - cur_start
+
+        if gap <= max_gap and combined_span <= max_duration:
+            cur_end = seg.end_ms
+            cur_text = (cur_text + " " + seg.text).strip()
+            if seg.confidence is not None:
+                dur = max(0, seg.end_ms - seg.start_ms)
+                cur_conf_weighted += seg.confidence * dur
+                cur_conf_duration += dur
+        else:
+            _flush()
+            cur_start = seg.start_ms
+            cur_end = seg.end_ms
+            cur_text = seg.text
+            cur_conf_weighted = 0.0
+            cur_conf_duration = 0
+            if seg.confidence is not None:
+                dur = max(0, seg.end_ms - seg.start_ms)
+                cur_conf_weighted = seg.confidence * dur
+                cur_conf_duration = dur
+
+    _flush()
+    return merged
 
 
 @lru_cache(maxsize=1)
@@ -181,7 +284,19 @@ def transcribe_audio(
             f"segment iteration failed: {exc}"
         ) from exc
 
-    full_text = " ".join(texts).strip()
+        # Merge adjacent short segments into longer paragraphs.
+    original_count = len(result_segments)
+    result_segments = _merge_segments(result_segments)
+    if len(result_segments) != original_count:
+        log.info(
+            "merged %d segments -> %d (max span %.1fs, max gap %.1fs)",
+            original_count,
+            len(result_segments),
+            _segment_max_ms() / 1000,
+            _segment_max_gap_ms() / 1000,
+        )
+
+    full_text = " ".join(seg.text for seg in result_segments).strip()
 
     # info.language is the detected language. If language_hint was
     # passed, faster-whisper will still report it in info.language.

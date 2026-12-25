@@ -96,9 +96,17 @@ def _get_pipeline() -> Pipeline:
 
     log.info("loading pyannote pipeline model=%s", model_name)
     try:
+        # Explicit cache_dir → force pyannote to use the shared HF cache
+        # volume. Without this, some pyannote/hf-hub paths resolve to
+        # ephemeral container storage, so models get re-downloaded on
+        # every worker restart (6+ min load per job).
+        hf_home = os.environ.get("HF_HOME", "/app/hf_cache")
+        cache_dir = os.path.join(hf_home, "hub")
+
         pipeline = Pipeline.from_pretrained(
             model_name,
             use_auth_token=token,
+            cache_dir=cache_dir,
         )
     except Exception as exc:  # noqa: BLE001
         log.exception("failed to load pyannote pipeline")

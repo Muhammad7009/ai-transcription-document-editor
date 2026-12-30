@@ -38,14 +38,25 @@ _orig_snapshot_download = _hfh.snapshot_download
 def _compat_hf_hub_download(*args, **kwargs):
     if "use_auth_token" in kwargs:
         kwargs["token"] = kwargs.pop("use_auth_token")
+    # Force shared cache for *every* download (top-level config + inner
+    # segmentation/embedding models). Without this, inner Model.from_pretrained
+    # calls fall back to huggingface_hub's default resolution and the big
+    # segmentation model gets re-downloaded on every worker start.
+    if "cache_dir" not in kwargs:
+        kwargs["cache_dir"] = os.path.join(
+            os.environ.get("HF_HOME", "/app/hf_cache"), "hub"
+        )
     return _orig_hf_hub_download(*args, **kwargs)
 
 
 def _compat_snapshot_download(*args, **kwargs):
     if "use_auth_token" in kwargs:
         kwargs["token"] = kwargs.pop("use_auth_token")
+    if "cache_dir" not in kwargs:
+        kwargs["cache_dir"] = os.path.join(
+            os.environ.get("HF_HOME", "/app/hf_cache"), "hub"
+        )
     return _orig_snapshot_download(*args, **kwargs)
-
 
 _hfh.hf_hub_download = _compat_hf_hub_download
 _hfh.snapshot_download = _compat_snapshot_download
